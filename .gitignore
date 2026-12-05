@@ -1,0 +1,11 @@
+/_local
+/target
+/data
+/src-tauri/target
+/src-tauri/gen
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+.DS_Store
+Thumbs.db

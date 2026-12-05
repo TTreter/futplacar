@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FutPlacar Overlay</title>
+  <link rel="stylesheet" href="/overlay/style.css" />
+  <style id="custom-css-slot"></style>
+</head>
+<body class="theme-broadcast pos-top-left">
+  <div id="stage">
+    <!-- Channel Watermark -->
+    <div id="channel-bug" class="channel-bug hidden">
+      <img id="channel-bug-img" alt="Canal" />
+    </div>
+
+    <!-- SCOREBUG (Placar Principal) -->
+    <div id="layer-scorebug" class="layer">
+      <div id="scorebug-wrap" class="scorebug-wrap">
+        <div id="scorebug" class="scorebug">
+          <div class="sb-period" id="sb-period">1º T</div>
+          <div class="sb-clock" id="sb-clock">00:00</div>
+          <div class="sb-added hidden" id="sb-added">+0</div>
+
+          <div class="sb-team sb-home" id="sb-home">
+            <span class="sb-color" id="sb-home-color"></span>
+            <img class="sb-logo hidden" id="sb-home-logo" alt="" />
+            <span class="sb-code" id="sb-home-code">CAS</span>
+            <span class="sb-cards" id="sb-home-cards"></span>
+          </div>
+
+          <div class="sb-scores">
+            <span class="sb-score" id="sb-home-score">0</span>
+            <span class="sb-sep">-</span>
+            <span class="sb-score" id="sb-away-score">0</span>
+          </div>
+
+          <div class="sb-team sb-away" id="sb-away">
+            <span class="sb-cards" id="sb-away-cards"></span>
+            <span class="sb-code" id="sb-away-code">VIS</span>
+            <img class="sb-logo hidden" id="sb-away-logo" alt="" />
+            <span class="sb-color" id="sb-away-color"></span>
+          </div>
+        </div>
+
+        <!-- Aggregate / Fouls sub-bar -->
+        <div id="sb-subbar" class="sb-subbar hidden">
+          <span id="sb-agg" class="sb-pill hidden"></span>
+          <span id="sb-fouls" class="sb-pill hidden"></span>
+        </div>
+
+        <!-- Attached Scorebug Sponsor Carousel -->
+        <div id="sb-sponsor" class="sb-sponsor hidden">
+          <span class="sb-sponsor-label" id="sb-sponsor-label">OFERECIMENTO</span>
+          <div class="sb-sponsor-logo-wrap" id="sb-sponsor-logo-wrap">
+            <img id="sb-sponsor-img" alt="Patrocinador" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Penalty Shootout Bar -->
+      <div id="penalties-bar" class="penalties-bar hidden">
+        <div class="pen-title">DISPUTA DE PÊNALTIS</div>
+        <div class="pen-row">
+          <span class="pen-team" id="pen-home-code">CAS</span>
+          <div class="pen-dots" id="pen-home-dots"></div>
+          <span class="pen-total" id="pen-home-total">0</span>
+        </div>
+        <div class="pen-row">
+          <span class="pen-team" id="pen-away-code">VIS</span>
+          <div class="pen-dots" id="pen-away-dots"></div>
+          <span class="pen-total" id="pen-away-total">0</span>
+        </div>
+      </div>
+
+      <!-- VAR Banner -->
+      <div id="var-banner" class="var-banner hidden">
+        <div class="var-badge">VAR</div>
+        <div class="var-content">
+          <div class="var-status" id="var-status">CHECANDO...</div>
+          <div class="var-reason" id="var-reason">Possível Gol</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- EVENT POPUPS (Goal, Card, Substitution, Added Time) -->
+    <div id="layer-events" class="layer">
+      <div id="event-popup" class="event-popup hidden"></div>
+    </div>
+
+    <!-- LOWER THIRDS & SPONSOR BANNER -->
+    <div id="layer-lower-third" class="layer">
+      <div id="lower-third" class="lower-third hidden">
+        <div class="lt-badge" id="lt-badge">AO VIVO</div>
+        <div class="lt-body">
+          <div class="lt-title" id="lt-title"></div>
+          <div class="lt-subtitle" id="lt-subtitle"></div>
+        </div>
+      </div>
+
+      <div id="sponsor-banner" class="sponsor-banner hidden">
+        <div class="spb-logo-box" id="spb-logo-box">
+          <img id="spb-img" alt="Patrocinador" />
+        </div>
+        <div class="spb-info">
+          <div class="spb-tag" id="spb-tag">OFERECIMENTO</div>
+          <div class="spb-name" id="spb-name"></div>
+        </div>
+        <div class="spb-qr hidden" id="spb-qr-wrap">
+          <img id="spb-qr-img" alt="QR Code" />
+        </div>
+      </div>
+
+      <div id="ticker" class="ticker hidden">
+        <div class="ticker-tag">FUTPLACAR</div>
+        <div class="ticker-track">
+          <div class="ticker-text" id="ticker-text"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- CORNER SPONSOR BUG -->
+    <div id="layer-sponsors" class="layer">
+      <div id="corner-sponsor" class="corner-sponsor hidden">
+        <div class="cs-label" id="cs-label">APOIO</div>
+        <div class="cs-box" id="cs-box">
+          <img id="cs-img" alt="Patrocinador" />
+        </div>
+      </div>
+    </div>
+
+    <!-- CENTER BROADCAST CARDS (Matchup, Lineups, Stats, Halftime/Fulltime) -->
+    <div id="layer-stats" class="layer">
+      <div id="center-card" class="center-card hidden"></div>
+    </div>
+  </div>
+
+  <script src="/overlay/app.js"></script>
+</body>
+</html>
