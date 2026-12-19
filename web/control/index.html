@@ -3,34 +3,92 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
   <title>FutPlacar — Painel de Transmissão</title>
   <link rel="stylesheet" href="/control/style.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
+  <header class="topbar" data-tauri-drag-region>
+    <div class="brand" data-tauri-drag-region>
       <span class="dot" id="ws-dot" title="Status WebSocket"></span>
       <strong>FutPlacar</strong>
       <span class="badge" id="preset-badge">CAMPO</span>
       <div id="on-air-pills" class="on-air-pills"></div>
     </div>
+
+    <div class="topbar-drag-spacer" data-tauri-drag-region></div>
+
     <div class="top-actions">
-      <button class="btn btn-sm" id="btn-pgm-toggle" title="Exibir/ocultar preview do overlay">
+      <button class="btn btn-sm btn-ghost" id="btn-pgm-toggle" title="Exibir/ocultar preview do overlay">
         <i data-lucide="monitor-play"></i>
-        Monitor PGM
+        <span>Monitor PGM</span>
       </button>
-      <button class="btn btn-sm" id="btn-undo" title="Desfazer (Ctrl+Z)">
+      <button class="btn btn-sm btn-ghost" id="btn-undo" title="Desfazer (Ctrl+Z)">
         <i data-lucide="undo-2"></i>
-        Desfazer
+        <span>Desfazer</span>
       </button>
-      <button class="btn btn-sm" id="btn-redo" title="Refazer (Ctrl+Y)">
+      <button class="btn btn-sm btn-ghost" id="btn-redo" title="Refazer (Ctrl+Y)">
         <i data-lucide="redo-2"></i>
-        Refazer
+        <span>Refazer</span>
       </button>
-      <a class="btn btn-sm btn-accent" href="/overlay" target="_blank">
-        Overlay
-        <i data-lucide="external-link"></i>
-      </a>
+
+      <!-- Origin-Aware Overlay Menu -->
+      <div class="origin-menu-wrap" id="overlay-menu-wrap">
+        <button type="button" class="btn btn-sm btn-ghost magnetic" id="btn-overlay-menu" aria-haspopup="menu" aria-expanded="false">
+          <span class="mag-content">
+            <span class="mini-accent-dot" aria-hidden="true"></span>
+            <span>Overlay</span>
+            <i data-lucide="chevron-down"></i>
+          </span>
+        </button>
+        <div class="origin-menu align-right" id="overlay-menu" role="menu">
+          <a class="origin-item" href="/overlay" target="_blank" role="menuitem">
+            <i data-lucide="layers"></i>
+            <div>
+              <strong>Overlay Completo</strong>
+              <small>/overlay</small>
+            </div>
+          </a>
+          <a class="origin-item" href="/overlay/scorebug" target="_blank" role="menuitem">
+            <i data-lucide="layout-panel-top"></i>
+            <div>
+              <strong>Só Placar</strong>
+              <small>/overlay/scorebug</small>
+            </div>
+          </a>
+          <a class="origin-item" href="/overlay/lower-third" target="_blank" role="menuitem">
+            <i data-lucide="panel-bottom"></i>
+            <div>
+              <strong>Só Tarja</strong>
+              <small>/overlay/lower-third</small>
+            </div>
+          </a>
+          <a class="origin-item" href="/overlay/stats" target="_blank" role="menuitem">
+            <i data-lucide="bar-chart-3"></i>
+            <div>
+              <strong>Só Estatísticas</strong>
+              <small>/overlay/stats</small>
+            </div>
+          </a>
+          <a class="origin-item" href="/overlay/sponsors" target="_blank" role="menuitem">
+            <i data-lucide="megaphone"></i>
+            <div>
+              <strong>Só Patrocinadores</strong>
+              <small>/overlay/sponsors</small>
+            </div>
+          </a>
+        </div>
+      </div>
+
+      <!-- Desktop Window Controls (Tauri only — Minimize & Close, NO Maximize) -->
+      <div class="window-controls" aria-label="Controles da janela">
+        <button type="button" class="win-btn win-min" id="btn-win-min" title="Minimizar" aria-label="Minimizar">
+          <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2 6h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+        <button type="button" class="win-btn win-close" id="btn-win-close" title="Fechar" aria-label="Fechar">
+          <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+      </div>
     </div>
   </header>
 
@@ -44,33 +102,46 @@
           <button class="btn btn-xs" id="btn-pgm-close">Fechar</button>
         </div>
       </div>
-      <div class="pgm-viewport">
-        <iframe id="pgm-iframe" title="Preview Overlay"></iframe>
+      <div class="skel-wrap is-loading pgm-skel-wrap" id="pgm-skel-wrap">
+        <div class="skel-content">
+          <div class="pgm-viewport">
+            <iframe id="pgm-iframe" title="Preview Overlay"></iframe>
+          </div>
+        </div>
+        <div class="skel-layer skel-pgm" aria-hidden="true">
+          <div class="skel-bone skel-pgm-bug"></div>
+          <div class="skel-bone skel-pgm-badge"></div>
+          <div class="skel-bone skel-pgm-bar"></div>
+        </div>
       </div>
     </div>
   </div>
 
-  <nav class="tabs">
-    <button class="tab active" data-tab="live">
-      <i data-lucide="radio"></i>
-      Ao Vivo
-    </button>
-    <button class="tab" data-tab="graphics">
-      <i data-lucide="tv"></i>
-      Gráficos & Estatísticas
-    </button>
-    <button class="tab" data-tab="teams">
-      <i data-lucide="shield"></i>
-      Times & Elencos
-    </button>
-    <button class="tab" data-tab="sponsors">
-      <i data-lucide="megaphone"></i>
-      Patrocinadores
-    </button>
-    <button class="tab" data-tab="config">
-      <i data-lucide="sliders-horizontal"></i>
-      Tema, OBS & Rede
-    </button>
+  <!-- Main Tabs with Tab Pill Glide -->
+  <nav class="tabs" aria-label="Seções principais">
+    <div class="tabs-track" id="main-tabs-track">
+      <span class="tab-glide-pill" id="main-tab-pill" aria-hidden="true"></span>
+      <button type="button" class="tab active" data-tab="live">
+        <i data-lucide="radio"></i>
+        <span>Ao Vivo</span>
+      </button>
+      <button type="button" class="tab" data-tab="graphics">
+        <i data-lucide="tv"></i>
+        <span>Gráficos & Estatísticas</span>
+      </button>
+      <button type="button" class="tab" data-tab="teams">
+        <i data-lucide="shield"></i>
+        <span>Times & Elencos</span>
+      </button>
+      <button type="button" class="tab" data-tab="sponsors">
+        <i data-lucide="megaphone"></i>
+        <span>Patrocinadores</span>
+      </button>
+      <button type="button" class="tab" data-tab="config">
+        <i data-lucide="sliders-horizontal"></i>
+        <span>Tema, OBS & Rede</span>
+      </button>
+    </div>
   </nav>
 
   <!-- PIN Lock Banner -->
@@ -83,225 +154,298 @@
   <main class="container">
     <!-- TAB 1: AO VIVO -->
     <section class="panel active" id="tab-live">
-      <div class="grid-2">
-        <!-- Placar Rápido -->
-        <div class="card">
-          <div class="card-head">
-            <h3>Placar Rápido</h3>
-            <div class="row">
-              <select id="preset-select" class="w-auto" title="Modalidade">
-                <option value="campo">Campo (2x45')</option>
-                <option value="society">Society (2x25')</option>
-                <option value="futsal">Futsal (2x20' ↓)</option>
-                <option value="custom">Custom</option>
-              </select>
-              <button class="btn btn-sm" id="btn-swap" title="Inverter lados">
-                <i data-lucide="arrow-left-right"></i>
-                Inverter
-              </button>
-            </div>
-          </div>
-
-          <div class="scoreboard-ctrl">
-            <div class="team-box" id="home-team-box">
-              <div class="team-head">
-                <img id="ctrl-home-logo" class="team-mini-logo hidden" alt="" />
-                <div class="team-name" id="ctrl-home-name">Time Casa</div>
+      <div class="skel-wrap is-loading" id="live-skel-wrap">
+        <div class="skel-content">
+          <div class="grid-2">
+            <!-- Placar Rápido -->
+            <div class="card">
+              <div class="card-head">
+                <h3>Placar Rápido</h3>
+                <div class="row">
+                  <!-- Origin-Aware Modalidade Menu -->
+                  <div class="origin-menu-wrap" id="preset-menu-wrap">
+                    <button type="button" class="btn btn-sm" id="btn-preset-menu" aria-haspopup="menu" aria-expanded="false" title="Modalidade">
+                      <span id="preset-menu-label">Campo (2x45')</span>
+                      <i data-lucide="chevron-down"></i>
+                    </button>
+                    <div class="origin-menu align-right" id="preset-menu" role="menu">
+                      <button type="button" class="origin-item active" data-preset="campo" role="menuitem">
+                        <i data-lucide="circle-dot"></i>
+                        <div><strong>Campo</strong><small>2x45' • Progressivo</small></div>
+                      </button>
+                      <button type="button" class="origin-item" data-preset="society" role="menuitem">
+                        <i data-lucide="timer"></i>
+                        <div><strong>Society</strong><small>2x25' • Progressivo</small></div>
+                      </button>
+                      <button type="button" class="origin-item" data-preset="futsal" role="menuitem">
+                        <i data-lucide="timer-reset"></i>
+                        <div><strong>Futsal</strong><small>2x20' • Regressivo</small></div>
+                      </button>
+                      <button type="button" class="origin-item" data-preset="custom" role="menuitem">
+                        <i data-lucide="sliders-horizontal"></i>
+                        <div><strong>Custom</strong><small>Duração livre</small></div>
+                      </button>
+                    </div>
+                  </div>
+                  <button class="btn btn-sm" id="btn-swap" title="Inverter lados">
+                    <i data-lucide="arrow-left-right"></i>
+                    <span>Inverter</span>
+                  </button>
+                </div>
               </div>
-              <div class="score-big" id="ctrl-home-score">0</div>
+
+              <div class="scoreboard-ctrl">
+                <div class="team-box" id="home-team-box">
+                  <div class="team-accent-bar" id="home-accent-bar"></div>
+                  <div class="team-head">
+                    <img id="ctrl-home-logo" class="team-mini-logo hidden" alt="" />
+                    <div class="team-name" id="ctrl-home-name">Time Casa</div>
+                  </div>
+                  <div class="score-well">
+                    <div class="score-big" id="ctrl-home-score">0</div>
+                  </div>
+                  <div class="row center">
+                    <button class="btn btn-soft-danger" onclick="quickGoal('home', -1)" title="Atalho: A">-1 <kbd>A</kbd></button>
+                    <button class="btn btn-success btn-lg magnetic" id="btn-goal-home" onclick="quickGoal('home', 1)" title="Atalho: Q">
+                      <span class="mag-content">+ GOL <kbd>Q</kbd></span>
+                    </button>
+                  </div>
+                  <div class="team-counters mt-8">
+                    <div class="mini-counter">
+                      <span class="muted">Faltas <strong id="ctrl-home-fouls">0</strong></span>
+                      <button class="btn-flat" onclick="sendAction({action:'set_fouls',team:'home',delta:-1})">-</button>
+                      <button class="btn-flat" onclick="sendAction({action:'set_fouls',team:'home',delta:1})">+</button>
+                    </div>
+                    <div class="mini-counter">
+                      <span class="red-pip-inline"></span><strong id="ctrl-home-red">0</strong>
+                      <button class="btn-flat" onclick="sendAction({action:'set_red_cards',team:'home',delta:-1})">-</button>
+                      <button class="btn-flat" onclick="sendAction({action:'set_red_cards',team:'home',delta:1})">+</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="vs-col">X</div>
+
+                <div class="team-box" id="away-team-box">
+                  <div class="team-accent-bar" id="away-accent-bar"></div>
+                  <div class="team-head">
+                    <img id="ctrl-away-logo" class="team-mini-logo hidden" alt="" />
+                    <div class="team-name" id="ctrl-away-name">Time Visitante</div>
+                  </div>
+                  <div class="score-well">
+                    <div class="score-big" id="ctrl-away-score">0</div>
+                  </div>
+                  <div class="row center">
+                    <button class="btn btn-soft-danger" onclick="quickGoal('away', -1)" title="Atalho: S">-1 <kbd>S</kbd></button>
+                    <button class="btn btn-success btn-lg magnetic" id="btn-goal-away" onclick="quickGoal('away', 1)" title="Atalho: W">
+                      <span class="mag-content">+ GOL <kbd>W</kbd></span>
+                    </button>
+                  </div>
+                  <div class="team-counters mt-8">
+                    <div class="mini-counter">
+                      <span class="muted">Faltas <strong id="ctrl-away-fouls">0</strong></span>
+                      <button class="btn-flat" onclick="sendAction({action:'set_fouls',team:'away',delta:-1})">-</button>
+                      <button class="btn-flat" onclick="sendAction({action:'set_fouls',team:'away',delta:1})">+</button>
+                    </div>
+                    <div class="mini-counter">
+                      <span class="red-pip-inline"></span><strong id="ctrl-away-red">0</strong>
+                      <button class="btn-flat" onclick="sendAction({action:'set_red_cards',team:'away',delta:-1})">-</button>
+                      <button class="btn-flat" onclick="sendAction({action:'set_red_cards',team:'away',delta:1})">+</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Cronômetro & Período -->
+            <div class="card">
+              <div class="card-head">
+                <h3>Cronômetro & Período</h3>
+                <span class="clock-pill" id="clock-status-pill">PAUSADO</span>
+              </div>
+              <div class="clock-well">
+                <div class="clock-display" id="ctrl-clock">00:00</div>
+              </div>
               <div class="row center">
-                <button class="btn btn-danger" onclick="quickGoal('home', -1)" title="Atalho: A">-1 <kbd>A</kbd></button>
-                <button class="btn btn-success btn-lg" id="btn-goal-home" onclick="quickGoal('home', 1)" title="Atalho: Q">+ GOL <kbd>Q</kbd></button>
+                <button class="btn btn-accent btn-lg magnetic" id="btn-clock-toggle" title="Atalho: Espaço">
+                  <span class="mag-content"><i data-lucide="play"></i> Iniciar <kbd>Espaço</kbd></span>
+                </button>
+                <button class="btn btn-hold" id="btn-clock-reset" data-hold-ms="900" title="Segure para zerar">
+                  <i data-lucide="rotate-ccw"></i>
+                  <span>Zerar</span>
+                </button>
               </div>
-              <div class="team-counters mt-8">
-                <div class="mini-counter">
-                  <span class="muted">Faltas <strong id="ctrl-home-fouls">0</strong></span>
-                  <button class="btn btn-xs" onclick="sendAction({action:'set_fouls',team:'home',delta:-1})">-</button>
-                  <button class="btn btn-xs" onclick="sendAction({action:'set_fouls',team:'home',delta:1})">+</button>
+              <div class="row center mt-10">
+                <div class="seg-group">
+                  <button class="seg-btn" onclick="sendAction({action:'clock_adjust',delta_ms:-60000})">-1m</button>
+                  <button class="seg-btn" onclick="sendAction({action:'clock_adjust',delta_ms:-1000})">-1s</button>
+                  <button class="seg-btn" onclick="sendAction({action:'clock_adjust',delta_ms:1000})">+1s</button>
+                  <button class="seg-btn" onclick="sendAction({action:'clock_adjust',delta_ms:60000})">+1m</button>
                 </div>
-                <div class="mini-counter">
-                  <span class="red-pip-inline"></span><strong id="ctrl-home-red">0</strong>
-                  <button class="btn btn-xs" onclick="sendAction({action:'set_red_cards',team:'home',delta:-1})">-</button>
-                  <button class="btn btn-xs" onclick="sendAction({action:'set_red_cards',team:'home',delta:1})">+</button>
+                <input type="text" id="clock-set-input" class="w-80" placeholder="mm:ss" />
+                <button class="btn btn-sm" id="btn-clock-set">Definir</button>
+              </div>
+
+              <div class="row center mt-10">
+                <label class="muted">Acréscimos (min):</label>
+                <input type="number" id="added-min" class="w-68" min="0" max="30" value="0" />
+                <button class="btn btn-sm btn-tint-warn" id="btn-added-show">Exibir +</button>
+                <button class="btn btn-sm btn-ghost" id="btn-added-hide">Ocultar</button>
+              </div>
+
+              <div class="periods-grid mt-12" id="periods-grid">
+                <button class="btn btn-sm" data-period="pre_match">Pré-jogo</button>
+                <button class="btn btn-sm" data-period="first_half">1º Tempo</button>
+                <button class="btn btn-sm" data-period="half_time">Intervalo</button>
+                <button class="btn btn-sm" data-period="second_half">2º Tempo</button>
+                <button class="btn btn-sm" data-period="extra_first">Prorr. 1</button>
+                <button class="btn btn-sm" data-period="extra_second">Prorr. 2</button>
+                <button class="btn btn-sm" data-period="penalties">Pênaltis</button>
+                <button class="btn btn-sm" data-period="full_time">Fim</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Eventos ao Vivo -->
+          <div class="grid-3 mt-12">
+            <!-- Registrar Gol -->
+            <div class="card">
+              <div class="card-head">
+                <h3 class="h-icon">
+                  <i data-lucide="trophy" class="ic-accent"></i>
+                  Registrar Gol
+                </h3>
+                <span class="muted">Animado</span>
+              </div>
+              <div class="form-col">
+                <div class="row">
+                  <select id="ev-goal-team"><option value="home">Casa</option><option value="away">Visitante</option></select>
+                  <select id="ev-goal-kind">
+                    <option value="goal">Gol Normal</option>
+                    <option value="penalty_goal">Pênalti</option>
+                    <option value="own_goal">Gol Contra</option>
+                  </select>
+                </div>
+                <div class="row">
+                  <input type="number" id="ev-goal-num" class="w-68" placeholder="Nº" />
+                  <input type="text" id="ev-goal-player" placeholder="Autor do gol" list="goal-players-list" />
+                </div>
+                <div id="goal-player-chips" class="player-chips"></div>
+                <input type="text" id="ev-goal-assist" placeholder="Assistência (opcional)" list="goal-players-list" />
+                <button class="btn btn-tint-accent magnetic" id="btn-record-goal">
+                  <span class="mag-content">Disparar Animação de GOL</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Cartão & Substituição (com Sub-abas + Pill Glide) -->
+            <div class="card">
+              <div class="card-head">
+                <div class="subtabs" id="subtabs-track">
+                  <span class="subtab-glide-pill" id="subtab-pill" aria-hidden="true"></span>
+                  <button type="button" class="subtab active" data-subtab="card"><i data-lucide="rectangle-vertical"></i> Cartão</button>
+                  <button type="button" class="subtab" data-subtab="sub"><i data-lucide="arrow-up-down"></i> Substituição</button>
+                </div>
+              </div>
+
+              <div class="subpanel active" id="subtab-card">
+                <div class="form-col">
+                  <div class="row">
+                    <select id="ev-card-team"><option value="home">Casa</option><option value="away">Visitante</option></select>
+                    <select id="ev-card-kind">
+                      <option value="yellow_card">Cartão Amarelo</option>
+                      <option value="second_yellow">2º Amarelo → Vermelho</option>
+                      <option value="red_card">Vermelho Direto</option>
+                    </select>
+                  </div>
+                  <div class="row">
+                    <input type="number" id="ev-card-num" class="w-68" placeholder="Nº" />
+                    <input type="text" id="ev-card-player" placeholder="Nome do jogador" list="card-players-list" />
+                  </div>
+                  <div id="card-player-chips" class="player-chips"></div>
+                  <button class="btn btn-tint-warn" id="btn-record-card">Registrar Cartão</button>
+                </div>
+              </div>
+
+              <div class="subpanel" id="subtab-sub">
+                <div class="form-col">
+                  <select id="ev-sub-team"><option value="home">Casa</option><option value="away">Visitante</option></select>
+                  <div class="row">
+                    <input type="number" id="ev-sub-in-num" class="w-68" placeholder="Nº" />
+                    <input type="text" id="ev-sub-in" placeholder="Entra (jogador)" list="sub-players-list" />
+                  </div>
+                  <div class="row">
+                    <input type="number" id="ev-sub-out-num" class="w-68" placeholder="Nº" />
+                    <input type="text" id="ev-sub-out" placeholder="Sai (jogador)" list="sub-players-list" />
+                  </div>
+                  <button class="btn btn-tint-accent" id="btn-record-sub">Disparar Substituição</button>
                 </div>
               </div>
             </div>
 
-            <div class="vs-col">X</div>
-
-            <div class="team-box" id="away-team-box">
-              <div class="team-head">
-                <img id="ctrl-away-logo" class="team-mini-logo hidden" alt="" />
-                <div class="team-name" id="ctrl-away-name">Time Visitante</div>
+            <!-- VAR & Pênaltis -->
+            <div class="card">
+              <div class="card-head">
+                <h3 class="h-icon">
+                  <i data-lucide="monitor-check" class="ic-warn"></i>
+                  VAR & Pênaltis
+                </h3>
               </div>
-              <div class="score-big" id="ctrl-away-score">0</div>
-              <div class="row center">
-                <button class="btn btn-danger" onclick="quickGoal('away', -1)" title="Atalho: S">-1 <kbd>S</kbd></button>
-                <button class="btn btn-success btn-lg" id="btn-goal-away" onclick="quickGoal('away', 1)" title="Atalho: W">+ GOL <kbd>W</kbd></button>
-              </div>
-              <div class="team-counters mt-8">
-                <div class="mini-counter">
-                  <span class="muted">Faltas <strong id="ctrl-away-fouls">0</strong></span>
-                  <button class="btn btn-xs" onclick="sendAction({action:'set_fouls',team:'away',delta:-1})">-</button>
-                  <button class="btn btn-xs" onclick="sendAction({action:'set_fouls',team:'away',delta:1})">+</button>
+              <div class="form-col">
+                <input type="text" id="var-reason" value="Possível Gol" placeholder="Motivo da revisão" />
+                <div class="grid-2-tight">
+                  <button class="btn btn-sm btn-tint-warn" onclick="triggerVar(true,'checking')"><span class="v-dot warn"></span> VAR Checando</button>
+                  <button class="btn btn-sm btn-tint-accent" onclick="triggerVar(true,'confirmed')"><span class="v-dot ok"></span> Confirmado</button>
+                  <button class="btn btn-sm btn-tint-danger" onclick="triggerVar(true,'disallowed')"><span class="v-dot err"></span> Anulado</button>
+                  <button class="btn btn-sm btn-ghost" onclick="triggerVar(false,'checking')">Ocultar VAR</button>
                 </div>
-                <div class="mini-counter">
-                  <span class="red-pip-inline"></span><strong id="ctrl-away-red">0</strong>
-                  <button class="btn btn-xs" onclick="sendAction({action:'set_red_cards',team:'away',delta:-1})">-</button>
-                  <button class="btn btn-xs" onclick="sendAction({action:'set_red_cards',team:'away',delta:1})">+</button>
+                <hr class="sep" />
+                <div id="penalties-ctrl"></div>
+                <div class="row">
+                  <button class="btn btn-xs" onclick="sendAction({action:'penalty_add_round'})">+ Morte Súbita</button>
+                  <button type="button" class="btn btn-xs btn-soft-danger btn-hold" id="btn-penalty-reset" data-hold-ms="800" title="Segure para resetar os pênaltis">Resetar</button>
                 </div>
               </div>
             </div>
           </div>
-        </div>
 
-        <!-- Cronômetro & Período -->
-        <div class="card">
-          <div class="card-head">
-            <h3>Cronômetro & Período</h3>
-            <span class="clock-pill" id="clock-status-pill">PAUSADO</span>
-          </div>
-          <div class="clock-display" id="ctrl-clock">00:00</div>
-          <div class="row center">
-            <button class="btn btn-accent btn-lg" id="btn-clock-toggle" title="Atalho: Espaço"><i data-lucide="play"></i> Iniciar</button>
-            <button class="btn" id="btn-clock-reset"><i data-lucide="rotate-ccw"></i> Zerar</button>
-          </div>
-          <div class="row center mt-10">
-            <button class="btn btn-sm" onclick="sendAction({action:'clock_adjust',delta_ms:-60000})">-1m</button>
-            <button class="btn btn-sm" onclick="sendAction({action:'clock_adjust',delta_ms:-1000})">-1s</button>
-            <button class="btn btn-sm" onclick="sendAction({action:'clock_adjust',delta_ms:1000})">+1s</button>
-            <button class="btn btn-sm" onclick="sendAction({action:'clock_adjust',delta_ms:60000})">+1m</button>
-            <input type="text" id="clock-set-input" class="w-80" placeholder="mm:ss" />
-            <button class="btn btn-sm" id="btn-clock-set">Definir</button>
-          </div>
-
-          <div class="row center mt-10">
-            <label class="muted">Acréscimos (min):</label>
-            <input type="number" id="added-min" class="w-68" min="0" max="30" value="0" />
-            <button class="btn btn-sm btn-warn" id="btn-added-show">Exibir +</button>
-            <button class="btn btn-sm" id="btn-added-hide">Ocultar</button>
-          </div>
-
-          <div class="periods-grid mt-12" id="periods-grid">
-            <button class="btn btn-sm" data-period="pre_match">Pré-jogo</button>
-            <button class="btn btn-sm" data-period="first_half">1º Tempo</button>
-            <button class="btn btn-sm" data-period="half_time">Intervalo</button>
-            <button class="btn btn-sm" data-period="second_half">2º Tempo</button>
-            <button class="btn btn-sm" data-period="extra_first">Prorr. 1</button>
-            <button class="btn btn-sm" data-period="extra_second">Prorr. 2</button>
-            <button class="btn btn-sm" data-period="penalties">Pênaltis</button>
-            <button class="btn btn-sm" data-period="full_time">Fim</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Eventos ao Vivo -->
-      <div class="grid-3 mt-12">
-        <!-- Registrar Gol -->
-        <div class="card">
-          <div class="card-head">
-            <h3 class="h-icon">
-              <i data-lucide="trophy" class="ic-accent"></i>
-              Registrar Gol
-            </h3>
-            <span class="muted">Animado</span>
-          </div>
-          <div class="form-col">
-            <div class="row">
-              <select id="ev-goal-team"><option value="home">Casa</option><option value="away">Visitante</option></select>
-              <select id="ev-goal-kind">
-                <option value="goal">Gol Normal</option>
-                <option value="penalty_goal">Pênalti</option>
-                <option value="own_goal">Gol Contra</option>
-              </select>
-            </div>
-            <div class="row">
-              <input type="number" id="ev-goal-num" class="w-68" placeholder="Nº" />
-              <input type="text" id="ev-goal-player" placeholder="Autor do gol" list="goal-players-list" />
-            </div>
-            <div id="goal-player-chips" class="player-chips"></div>
-            <input type="text" id="ev-goal-assist" placeholder="Assistência (opcional)" list="goal-players-list" />
-            <button class="btn btn-success" id="btn-record-goal">Disparar Animação de GOL</button>
-          </div>
-        </div>
-
-        <!-- Cartão & Substituição (com Sub-abas) -->
-        <div class="card">
-          <div class="card-head">
-            <div class="subtabs">
-              <button class="subtab active" data-subtab="card"><i data-lucide="rectangle-vertical"></i> Cartão</button>
-              <button class="subtab" data-subtab="sub"><i data-lucide="arrow-up-down"></i> Substituição</button>
-            </div>
-          </div>
-
-          <div class="subpanel active" id="subtab-card">
-            <div class="form-col">
+          <!-- Histórico da Partida -->
+          <div class="card mt-12">
+            <div class="card-head">
+              <h3>Histórico de Eventos</h3>
               <div class="row">
-                <select id="ev-card-team"><option value="home">Casa</option><option value="away">Visitante</option></select>
-                <select id="ev-card-kind">
-                  <option value="yellow_card">Cartão Amarelo</option>
-                  <option value="second_yellow">2º Amarelo → Vermelho</option>
-                  <option value="red_card">Vermelho Direto</option>
-                </select>
+                <div class="search-expand" data-search="events">
+                  <button type="button" class="search-trigger" title="Buscar eventos" aria-label="Buscar eventos">
+                    <i data-lucide="search"></i>
+                  </button>
+                  <input type="text" id="search-events" placeholder="Filtrar eventos..." autocomplete="off" />
+                </div>
+                <button type="button" class="btn btn-sm btn-soft-danger btn-hold" id="btn-new-match" data-hold-ms="1200" title="Segure para iniciar nova partida">Segure: Nova Partida</button>
               </div>
-              <div class="row">
-                <input type="number" id="ev-card-num" class="w-68" placeholder="Nº" />
-                <input type="text" id="ev-card-player" placeholder="Nome do jogador" list="card-players-list" />
-              </div>
-              <div id="card-player-chips" class="player-chips"></div>
-              <button class="btn btn-warn" id="btn-record-card">Registrar Cartão</button>
             </div>
-          </div>
-
-          <div class="subpanel" id="subtab-sub">
-            <div class="form-col">
-              <select id="ev-sub-team"><option value="home">Casa</option><option value="away">Visitante</option></select>
-              <div class="row">
-                <input type="number" id="ev-sub-in-num" class="w-68" placeholder="Nº" />
-                <input type="text" id="ev-sub-in" placeholder="Entra (jogador)" list="sub-players-list" />
-              </div>
-              <div class="row">
-                <input type="number" id="ev-sub-out-num" class="w-68" placeholder="Nº" />
-                <input type="text" id="ev-sub-out" placeholder="Sai (jogador)" list="sub-players-list" />
-              </div>
-              <button class="btn btn-accent" id="btn-record-sub">Disparar Substituição</button>
-            </div>
+            <div id="events-list" class="events-list"></div>
           </div>
         </div>
 
-        <!-- VAR & Pênaltis -->
-        <div class="card">
-          <div class="card-head">
-            <h3 class="h-icon">
-              <i data-lucide="monitor-check" class="ic-warn"></i>
-              VAR & Pênaltis
-            </h3>
-          </div>
-          <div class="form-col">
-            <input type="text" id="var-reason" value="Possível Gol" placeholder="Motivo da revisão" />
-            <div class="grid-2-tight">
-              <button class="btn btn-sm btn-warn" onclick="triggerVar(true,'checking')">VAR Checando</button>
-              <button class="btn btn-sm btn-success" onclick="triggerVar(true,'confirmed')">Confirmado</button>
-              <button class="btn btn-sm btn-danger" onclick="triggerVar(true,'disallowed')">Anulado</button>
-              <button class="btn btn-sm" onclick="triggerVar(false,'checking')">Ocultar VAR</button>
+        <!-- Skeleton Handoff Layer (Live Tab) -->
+        <div class="skel-layer skel-live" aria-hidden="true">
+          <div class="grid-2">
+            <div class="skel-card">
+              <div class="skel-bone h-20 w-40p"></div>
+              <div class="skel-bone h-120 mt-12"></div>
             </div>
-            <hr class="sep" />
-            <div id="penalties-ctrl"></div>
-            <div class="row">
-              <button class="btn btn-xs" onclick="sendAction({action:'penalty_add_round'})">+ Morte Súbita</button>
-              <button class="btn btn-xs btn-danger" onclick="sendAction({action:'penalty_reset'})">Resetar</button>
+            <div class="skel-card">
+              <div class="skel-bone h-20 w-40p"></div>
+              <div class="skel-bone h-120 mt-12"></div>
             </div>
           </div>
+          <div class="grid-3 mt-12">
+            <div class="skel-card"><div class="skel-bone h-100"></div></div>
+            <div class="skel-card"><div class="skel-bone h-100"></div></div>
+            <div class="skel-card"><div class="skel-bone h-100"></div></div>
+          </div>
+          <div class="skel-card mt-12"><div class="skel-bone h-48"></div></div>
         </div>
-      </div>
-
-      <!-- Histórico da Partida -->
-      <div class="card mt-12">
-        <div class="card-head">
-          <h3>Histórico de Eventos</h3>
-          <button class="btn btn-sm btn-danger" id="btn-new-match">Nova Partida</button>
-        </div>
-        <div id="events-list" class="events-list"></div>
       </div>
     </section>
 
@@ -311,14 +455,14 @@
         <div class="card">
           <h3>Camadas no Ar (On-Air)</h3>
           <div class="toggles-grid mt-8">
-            <label class="toggle"><input type="checkbox" id="ov-scorebug" /> Placar (Scorebug)</label>
-            <label class="toggle"><input type="checkbox" id="ov-fouls" /> Barra de Faltas</label>
-            <label class="toggle"><input type="checkbox" id="ov-penalties" /> Disputa de Pênaltis</label>
-            <label class="toggle"><input type="checkbox" id="ov-matchup" /> Card Pré-Jogo</label>
-            <label class="toggle"><input type="checkbox" id="ov-lineups" /> Card Escalações</label>
-            <label class="toggle"><input type="checkbox" id="ov-stats" /> Card Estatísticas</label>
-            <label class="toggle"><input type="checkbox" id="ov-halftime" /> Card Intervalo / Fim</label>
-            <label class="toggle"><input type="checkbox" id="ov-ticker" /> Ticker (Faixa Rolante)</label>
+            <label class="toggle"><input type="checkbox" id="ov-scorebug" /> <span>Placar (Scorebug)</span></label>
+            <label class="toggle"><input type="checkbox" id="ov-fouls" /> <span>Barra de Faltas</span></label>
+            <label class="toggle"><input type="checkbox" id="ov-penalties" /> <span>Disputa de Pênaltis</span></label>
+            <label class="toggle"><input type="checkbox" id="ov-matchup" /> <span>Card Pré-Jogo</span></label>
+            <label class="toggle"><input type="checkbox" id="ov-lineups" /> <span>Card Escalações</span></label>
+            <label class="toggle"><input type="checkbox" id="ov-stats" /> <span>Card Estatísticas</span></label>
+            <label class="toggle"><input type="checkbox" id="ov-halftime" /> <span>Card Intervalo / Fim</span></label>
+            <label class="toggle"><input type="checkbox" id="ov-ticker" /> <span>Ticker (Faixa Rolante)</span></label>
           </div>
           <div class="form-col mt-12">
             <label class="muted">Texto do Ticker</label>
@@ -353,8 +497,26 @@
       </div>
 
       <div class="card mt-12">
-        <h3>Estatísticas ao Vivo</h3>
-        <div id="stats-ctrl" class="stats-grid mt-8"></div>
+        <div class="card-head">
+          <h3>Estatísticas ao Vivo</h3>
+          <span class="muted">Arraste a barra de posse para ajuste rápido</span>
+        </div>
+
+        <!-- Velocity Tilt Slider: Posse de Bola -->
+        <div class="poss-strip mt-8">
+          <div class="poss-meta">
+            <strong id="poss-home-label">Casa 50%</strong>
+            <span class="muted">Posse de Bola</span>
+            <strong id="poss-away-label">50% Visit.</strong>
+          </div>
+          <div class="vel-slider" id="poss-vel-slider">
+            <div class="vel-track"><div class="vel-fill" id="poss-vel-fill"></div></div>
+            <div class="vel-bubble" id="stat-poss-bubble">50% / 50%</div>
+            <input type="range" id="stat-poss-slider" min="0" max="100" step="5" value="50" aria-label="Posse de bola do time da casa" />
+          </div>
+        </div>
+
+        <div id="stats-ctrl" class="stats-grid mt-12"></div>
       </div>
     </section>
 
@@ -375,11 +537,25 @@
         <div class="card-head">
           <h3>Biblioteca de Times Salvos (SQLite)</h3>
           <div class="row">
+            <div class="search-expand" data-search="teams">
+              <button type="button" class="search-trigger" title="Buscar times salvos" aria-label="Buscar times salvos">
+                <i data-lucide="search"></i>
+              </button>
+              <input type="text" id="search-teams" placeholder="Buscar time..." autocomplete="off" />
+            </div>
             <button class="btn btn-sm" onclick="saveCurrentTeamToDb('home')">Salvar Casa</button>
             <button class="btn btn-sm" onclick="saveCurrentTeamToDb('away')">Salvar Visitante</button>
           </div>
         </div>
-        <div id="saved-teams-list" class="saved-list mt-8"></div>
+        <div class="skel-wrap is-loading mt-8" id="teams-skel-wrap">
+          <div class="skel-content">
+            <div id="saved-teams-list" class="saved-list"></div>
+          </div>
+          <div class="skel-layer" aria-hidden="true">
+            <div class="skel-bone h-44"></div>
+            <div class="skel-bone h-44 mt-8"></div>
+          </div>
+        </div>
       </div>
 
       <div class="card mt-12">
@@ -439,7 +615,7 @@
               <label class="muted">seg</label>
             </div>
             <div class="row">
-              <label class="file-btn">
+              <label class="file-btn btn-prog-host" id="sp-logo-btn">
                 <i data-lucide="upload"></i>
                 <span id="sp-logo-label">Enviar Logo</span>
                 <input type="file" id="sp-logo-file" accept="image/*" />
@@ -459,7 +635,15 @@
       </div>
 
       <div class="card mt-12">
-        <h3>Patrocinadores Cadastrados & Relatório de Exibição</h3>
+        <div class="card-head">
+          <h3>Patrocinadores Cadastrados & Relatório de Exibição</h3>
+          <div class="search-expand" data-search="sponsors">
+            <button type="button" class="search-trigger" title="Buscar patrocinadores" aria-label="Buscar patrocinadores">
+              <i data-lucide="search"></i>
+            </button>
+            <input type="text" id="search-sponsors" placeholder="Buscar patrocinador..." autocomplete="off" />
+          </div>
+        </div>
         <div id="sponsors-list" class="saved-list mt-8"></div>
       </div>
     </section>
@@ -473,10 +657,17 @@
             <div class="row">
               <label class="muted">Tema:</label>
               <select id="cfg-theme">
-                <option value="broadcast">Broadcast Clássico de TV</option>
-                <option value="champions">Estilo Champions</option>
-                <option value="clean">Minimalista / Clean</option>
-                <option value="varzea">Várzea / Vibrante</option>
+                <option value="broadcast" data-swatch="#10182a|#10b981">Broadcast Clássico de TV</option>
+                <option value="champions" data-swatch="#121852|#38bdf8">Estilo Champions</option>
+                <option value="clean" data-swatch="#1e293b|#22c55e">Minimalista / Clean</option>
+                <option value="varzea" data-swatch="#27272a|#facc15">Várzea / Vibrante</option>
+                <option value="premier" data-swatch="#38003c|#00ff85">Premier / Roxo Moderno</option>
+                <option value="libertadores" data-swatch="#101014|#eab308">Libertadores / Ouro &amp; Preto</option>
+                <option value="glass" data-swatch="#334155|#38bdf8">Glassmorphism / Vidro Fosco</option>
+                <option value="neumorph" data-swatch="#1e232e|#13b881">Soft UI / Dark Neumorphism</option>
+                <option value="retro" data-swatch="#1e3a8a|#facc15">Retrô TV Anos 90</option>
+                <option value="neon" data-swatch="#090a14|#22d3ee">Esports / Cyberpunk Neon</option>
+                <option value="light" data-swatch="#f8fafc|#0f172a">TV Claro / Diurno (Light)</option>
               </select>
               <label class="muted">Posição:</label>
               <select id="cfg-pos">
@@ -485,15 +676,19 @@
                 <option value="bottom-center">Base Centro</option>
               </select>
             </div>
-            <div class="row">
+            <div class="row scale-row">
               <label class="muted">Escala: <strong id="cfg-scale-val">1.00</strong>x</label>
-              <input type="range" id="cfg-scale" min="0.6" max="1.6" step="0.05" value="1.0" />
+              <div class="vel-slider flex-1" id="cfg-scale-slider">
+                <div class="vel-track"><div class="vel-fill" id="cfg-scale-fill"></div></div>
+                <div class="vel-bubble" id="cfg-scale-bubble">1.00x</div>
+                <input type="range" id="cfg-scale" min="0.6" max="1.6" step="0.05" value="1.0" aria-label="Escala do overlay" />
+              </div>
               <label class="muted">Margem (px):</label>
               <input type="number" id="cfg-margin" class="w-80" value="36" />
             </div>
-            <label class="toggle"><input type="checkbox" id="cfg-sound" /> Efeitos sonoros no overlay (Gol/Cartão)</label>
+            <label class="toggle"><input type="checkbox" id="cfg-sound" /> <span>Efeitos sonoros no overlay (Gol/Cartão)</span></label>
             <div class="row">
-              <label class="file-btn">
+              <label class="file-btn btn-prog-host" id="channel-logo-btn">
                 <i data-lucide="upload"></i>
                 <span>Enviar Logo do Canal</span>
                 <input type="file" id="channel-logo-file" accept="image/*" />
@@ -506,7 +701,22 @@
 
         <div class="card">
           <h3>Rede Local (OBS & Celular) + PIN</h3>
-          <div id="network-info" class="net-box mt-8"></div>
+          <div class="skel-wrap is-loading mt-8" id="net-skel-wrap">
+            <div class="skel-content">
+              <div id="network-info" class="net-box"></div>
+            </div>
+            <div class="skel-layer" aria-hidden="true">
+              <div class="skel-net">
+                <div class="skel-bone skel-qr"></div>
+                <div class="skel-net-lines">
+                  <div class="skel-bone h-16"></div>
+                  <div class="skel-bone h-16 w-80p"></div>
+                  <div class="skel-bone h-16"></div>
+                  <div class="skel-bone h-16 w-70p"></div>
+                </div>
+              </div>
+            </div>
+          </div>
           <div class="row mt-12">
             <input type="password" id="cfg-pin" placeholder="PIN p/ operadores (vazio = livre)" />
             <button class="btn btn-sm btn-accent" id="btn-set-pin">Definir PIN</button>
@@ -518,8 +728,8 @@
         <div class="card">
           <h3>Integração OBS WebSocket (v5)</h3>
           <div class="form-col mt-8">
-            <label class="toggle"><input type="checkbox" id="obs-enabled" /> Ativar OBS WebSocket</label>
-            <label class="toggle"><input type="checkbox" id="obs-auto" /> Trocar cenas automaticamente ao mudar período</label>
+            <label class="toggle"><input type="checkbox" id="obs-enabled" /> <span>Ativar OBS WebSocket</span></label>
+            <label class="toggle"><input type="checkbox" id="obs-auto" /> <span>Trocar cenas automaticamente ao mudar período</span></label>
             <div class="row">
               <input type="text" id="obs-host" placeholder="Host (127.0.0.1)" />
               <input type="number" id="obs-port" class="w-90" placeholder="4455" />
@@ -533,8 +743,8 @@
             </div>
             <div class="row">
               <button class="btn btn-accent" id="btn-obs-save">Salvar Config OBS</button>
-              <button class="btn" id="btn-obs-test">Testar Conexão</button>
-              <button class="btn btn-warn" id="btn-obs-replay">Salvar Replay</button>
+              <button class="btn btn-prog-host" id="btn-obs-test">Testar Conexão</button>
+              <button class="btn btn-warn btn-prog-host" id="btn-obs-replay">Salvar Replay</button>
             </div>
             <div id="obs-status" class="muted"></div>
           </div>
@@ -563,8 +773,8 @@
   <datalist id="card-players-list"></datalist>
   <datalist id="sub-players-list"></datalist>
 
-  <!-- Fixed Quick-Control Broadcast Dock -->
-  <footer class="quick-dock" id="quick-dock">
+  <!-- Fixed Quick-Control Broadcast Dock (auto-shows on scroll or other tabs) -->
+  <footer class="quick-dock dock-hidden" id="quick-dock">
     <div class="dock-section">
       <span class="dock-dot" id="dock-home-dot"></span>
       <strong id="dock-home-code">CAS</strong>
@@ -576,7 +786,7 @@
     </div>
     <div class="dock-section">
       <span class="dock-clock" id="dock-clock">00:00</span>
-      <button class="btn btn-xs btn-accent" id="dock-clock-toggle" title="Atalho: Espaço">
+      <button class="btn btn-xs btn-tint-accent" id="dock-clock-toggle" title="Atalho: Espaço">
         <i data-lucide="play"></i> <kbd>Espaço</kbd>
       </button>
     </div>

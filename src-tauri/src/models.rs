@@ -422,7 +422,7 @@ impl Default for OverlayCue {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThemeConfig {
-    pub theme: String,        // "broadcast" | "champions" | "clean" | "varzea"
+    pub theme: String,        // "broadcast" | "champions" | "clean" | "varzea" | "premier" | "libertadores" | "glass" | "neumorph" | "retro" | "neon" | "light"
     pub position: String,     // "top-left" | "top-center" | "bottom-center"
     pub scale: f32,
     pub safe_margin_px: u32,

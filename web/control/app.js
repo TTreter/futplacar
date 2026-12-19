@@ -3,9 +3,52 @@ let serverInfo = null;
 let serverOffsetMs = 0;
 let savedTeams = [];
 let pinCode = localStorage.getItem('futplacar_pin') || '';
+let hasRevealedLive = false;
+let draggingPossession = false;
+
+const searchFilters = {
+  events: '',
+  teams: '',
+  sponsors: '',
+};
+
+const PRESET_LABELS = {
+  campo: "Campo (2x45')",
+  society: "Society (2x25')",
+  futsal: "Futsal (2x20' ↓)",
+  custom: 'Custom',
+};
 
 const $ = (id) => document.getElementById(id);
 
+/* =========================================================
+   Tauri v2 Desktop Window Controls (Minimize + Close ONLY)
+   ========================================================= */
+function initTauriWindow() {
+  const tauriWin = window.__TAURI__?.window?.getCurrentWindow?.();
+  if (!tauriWin) return;
+
+  document.body.classList.add('is-tauri');
+
+  const btnMin = $('btn-win-min');
+  const btnClose = $('btn-win-close');
+  if (btnMin) btnMin.addEventListener('click', () => tauriWin.minimize().catch(() => {}));
+  if (btnClose) btnClose.addEventListener('click', () => tauriWin.close().catch(() => {}));
+
+  // Fallback drag handler for any non-interactive area inside [data-tauri-drag-region]
+  document.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    if (!e.target.closest('[data-tauri-drag-region]')) return;
+    if (e.target.closest('button, a, input, select, textarea, label, .origin-menu, .air-pill, .search-expand, .window-controls')) {
+      return;
+    }
+    tauriWin.startDragging().catch(() => {});
+  });
+}
+
+/* =========================================================
+   Toast & Networking Helpers
+   ========================================================= */
 function showToast(msg, isError = false) {
   const c = $('toast-container');
   const el = document.createElement('div');
@@ -40,7 +83,10 @@ async function sendAction(payload, toastMsg = null) {
 window.sendAction = sendAction;
 
 window.quickGoal = (team, delta) => {
-  const label = delta > 0 ? `Gol registrado (${team === 'home' ? state.home.short_name : state.away.short_name})` : 'Placar ajustado';
+  if (!state) return;
+  const label = delta > 0
+    ? `Gol registrado (${team === 'home' ? state.home.short_name : state.away.short_name})`
+    : 'Placar ajustado';
   sendAction({ action: 'goal', team, delta, animate: delta > 0 }, label);
 };
 
@@ -51,40 +97,760 @@ window.triggerVar = (active, status) => {
   );
 };
 
-async function uploadFile(file) {
-  const fd = new FormData();
-  fd.append('file', file);
-  const res = await fetch('/api/upload', { method: 'POST', headers: authHeaders(), body: fd });
-  if (!res.ok) {
-    showToast('Falha no upload da imagem', true);
-    throw new Error('Falha no upload');
-  }
-  const data = await res.json();
-  showToast('Imagem enviada com sucesso');
-  return data.url;
+// XHR upload so #6 Button-to-Progress receives live percentage
+function uploadFile(file, onProgress = null) {
+  return new Promise((resolve, reject) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/upload');
+    const headers = authHeaders();
+    Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && onProgress) {
+        onProgress(Math.min(0.95, ev.loaded / ev.total));
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const data = JSON.parse(xhr.responseText);
+          if (onProgress) onProgress(1);
+          showToast('Imagem enviada com sucesso');
+          resolve(data.url);
+        } catch (err) {
+          showToast('Falha no upload da imagem', true);
+          reject(err);
+        }
+      } else {
+        showToast('Falha no upload da imagem', true);
+        reject(new Error('Falha no upload'));
+      }
+    };
+    xhr.onerror = () => {
+      showToast('Falha no upload da imagem', true);
+      reject(new Error('Falha de rede no upload'));
+    };
+    xhr.send(fd);
+  });
 }
 
-// Main Tabs
-document.querySelectorAll('.tab').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
-    document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
-    btn.classList.add('active');
-    $(`tab-${btn.dataset.tab}`).classList.add('active');
+/* =========================================================
+   #1 Toggle Squash
+   ========================================================= */
+function initToggleSquash() {
+  document.addEventListener('change', (e) => {
+    const input = e.target;
+    if (!input.matches('.toggle input[type="checkbox"]')) return;
+    input.classList.remove('squash-on', 'squash-off');
+    void input.offsetWidth;
+    input.classList.add(input.checked ? 'squash-on' : 'squash-off');
+    clearTimeout(input._squashTimer);
+    input._squashTimer = setTimeout(() => {
+      input.classList.remove('squash-on', 'squash-off');
+    }, 340);
   });
-});
+}
 
-// Sub-tabs (Cartão / Substituição)
-document.querySelectorAll('.subtab').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.subtab').forEach((b) => b.classList.remove('active'));
-    document.querySelectorAll('.subpanel').forEach((p) => p.classList.remove('active'));
-    btn.classList.add('active');
-    $(`subtab-${btn.dataset.subtab}`).classList.add('active');
+/* =========================================================
+   #2 Hold to Confirm (RAF fill & smooth drain-back)
+   ========================================================= */
+function setupHoldInteraction(getTarget, onConfirm) {
+  let activeEl = null;
+  let rafId = null;
+  let startTime = 0;
+  let startProgress = 0;
+  let currentProgress = 0;
+  let durationMs = 800;
+  let mode = 'idle'; // 'hold' | 'drain'
+
+  const setProgress = (el, p) => {
+    currentProgress = Math.max(0, Math.min(1, p));
+    el.style.setProperty('--hold-p', currentProgress.toFixed(4));
+  };
+
+  const stopRaf = () => {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  };
+
+  const stepHold = (now) => {
+    if (!activeEl || mode !== 'hold') return;
+    const elapsed = now - startTime;
+    const p = startProgress + elapsed / durationMs;
+    setProgress(activeEl, p);
+    if (p >= 1) {
+      const doneEl = activeEl;
+      stopRaf();
+      mode = 'idle';
+      doneEl.classList.remove('is-holding');
+      doneEl.classList.add('is-confirmed');
+      setTimeout(() => doneEl.classList.remove('is-confirmed'), 340);
+      setTimeout(() => {
+        if (mode === 'idle' || activeEl !== doneEl) {
+          doneEl.style.setProperty('--hold-p', '0');
+        }
+      }, 220);
+      activeEl = null;
+      onConfirm(doneEl);
+      return;
+    }
+    rafId = requestAnimationFrame(stepHold);
+  };
+
+  const stepDrain = (now) => {
+    if (!activeEl || mode !== 'drain') return;
+    const drainDuration = Math.max(180, durationMs * 0.42);
+    const elapsed = now - startTime;
+    const p = startProgress - elapsed / drainDuration;
+    if (p <= 0) {
+      setProgress(activeEl, 0);
+      stopRaf();
+      mode = 'idle';
+      activeEl = null;
+      return;
+    }
+    setProgress(activeEl, p);
+    rafId = requestAnimationFrame(stepDrain);
+  };
+
+  const startHold = (e) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const el = getTarget(e.target);
+    if (!el || el.disabled) return;
+    stopRaf();
+    if (activeEl && activeEl !== el) {
+      activeEl.classList.remove('is-holding');
+      activeEl.style.setProperty('--hold-p', '0');
+    }
+    activeEl = el;
+    durationMs = parseInt(el.dataset.holdMs || '800', 10);
+    const existing = parseFloat(getComputedStyle(el).getPropertyValue('--hold-p')) || 0;
+    startProgress = existing > 0.95 ? 0 : existing;
+    startTime = performance.now();
+    mode = 'hold';
+    el.classList.add('is-holding');
+    try { el.setPointerCapture(e.pointerId); } catch (_) {}
+    rafId = requestAnimationFrame(stepHold);
+  };
+
+  const cancelHold = () => {
+    if (!activeEl || mode !== 'hold') return;
+    stopRaf();
+    activeEl.classList.remove('is-holding');
+    startProgress = currentProgress;
+    startTime = performance.now();
+    mode = 'drain';
+    rafId = requestAnimationFrame(stepDrain);
+  };
+
+  document.addEventListener('pointerdown', startHold);
+  document.addEventListener('pointerup', cancelHold);
+  document.addEventListener('pointercancel', cancelHold);
+  window.addEventListener('blur', cancelHold);
+}
+
+function initHoldToConfirm() {
+  setupHoldInteraction(
+    (target) => target.closest('.btn-hold'),
+    (el) => {
+      if (el.id === 'btn-new-match') {
+        if (state) sendAction({ action: 'new_match', preset: state.preset }, 'Nova partida iniciada');
+        return;
+      }
+      if (el.id === 'btn-clock-reset') {
+        sendAction({ action: 'clock_reset' }, 'Cronômetro zerado');
+        return;
+      }
+      if (el.id === 'btn-penalty-reset') {
+        sendAction({ action: 'penalty_reset' }, 'Pênaltis resetados');
+        return;
+      }
+      const action = el.dataset.holdAction;
+      const id = el.dataset.holdId;
+      if (action === 'delete_event' && id) {
+        sendAction({ action: 'delete_event', event_id: id }, 'Evento removido');
+      } else if (action === 'delete_team' && id) {
+        deleteSavedTeam(id);
+      } else if (action === 'delete_sponsor' && id) {
+        sendAction({ action: 'delete_sponsor', id }, 'Patrocinador removido');
+      }
+    }
+  );
+}
+
+/* =========================================================
+   #3 Magnetic Buttons
+   ========================================================= */
+function initMagneticButtons() {
+  const canHover = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!canHover || reduced) return;
+
+  document.querySelectorAll('.magnetic').forEach((btn) => {
+    btn.addEventListener('pointermove', (e) => {
+      if (btn.disabled) return;
+      const r = btn.getBoundingClientRect();
+      const nx = (e.clientX - (r.left + r.width / 2)) / (r.width / 2);
+      const ny = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
+      const bx = Math.max(-1, Math.min(1, nx)) * 4;
+      const by = Math.max(-1, Math.min(1, ny)) * 4;
+      btn.classList.add('is-magnetized');
+      btn.style.setProperty('--mag-x', `${bx.toFixed(2)}px`);
+      btn.style.setProperty('--mag-y', `${by.toFixed(2)}px`);
+      btn.style.setProperty('--mag-lx', `${(bx * 1.45).toFixed(2)}px`);
+      btn.style.setProperty('--mag-ly', `${(by * 1.45).toFixed(2)}px`);
+    });
+    btn.addEventListener('pointerleave', () => {
+      btn.classList.remove('is-magnetized');
+      btn.style.setProperty('--mag-x', '0px');
+      btn.style.setProperty('--mag-y', '0px');
+      btn.style.setProperty('--mag-lx', '0px');
+      btn.style.setProperty('--mag-ly', '0px');
+    });
   });
-});
+}
 
-// PGM Live Preview Drawer
+/* =========================================================
+   #4 Tab Pill Glide (leading edge shoots ahead, trailing catches up)
+   ========================================================= */
+function createTabGlide(trackId, pillId, itemSelector) {
+  const track = $(trackId);
+  const pill = $(pillId);
+  if (!track || !pill) return () => {};
+  let prevLeft = null;
+
+  const move = (instant = false) => {
+    const active = track.querySelector(`${itemSelector}.active`);
+    if (!active) return;
+    const newLeft = active.offsetLeft;
+    const newRight = track.clientWidth - (active.offsetLeft + active.offsetWidth);
+
+    if (instant || prevLeft === null) {
+      pill.classList.remove('glide-left', 'glide-right');
+      pill.style.left = `${newLeft}px`;
+      pill.style.right = `${newRight}px`;
+      prevLeft = newLeft;
+      return;
+    }
+
+    const dirClass = newLeft >= prevLeft ? 'glide-right' : 'glide-left';
+    pill.classList.remove('glide-left', 'glide-right');
+    void pill.offsetWidth;
+    pill.classList.add(dirClass);
+    pill.style.left = `${newLeft}px`;
+    pill.style.right = `${newRight}px`;
+    prevLeft = newLeft;
+  };
+
+  move(true);
+  return move;
+}
+
+let updateMainTabPill = () => {};
+let updateSubTabPill = () => {};
+
+function initTabGlide() {
+  updateMainTabPill = createTabGlide('main-tabs-track', 'main-tab-pill', '.tab');
+  updateSubTabPill = createTabGlide('subtabs-track', 'subtab-pill', '.subtab');
+
+  document.querySelectorAll('.tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
+      document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
+      btn.classList.add('active');
+      $(`tab-${btn.dataset.tab}`).classList.add('active');
+      updateMainTabPill(false);
+      if (btn.dataset.tab === 'live') updateSubTabPill(true);
+      updateQuickDockVisibility();
+    });
+  });
+
+  document.querySelectorAll('.subtab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.subtab').forEach((b) => b.classList.remove('active'));
+      document.querySelectorAll('.subpanel').forEach((p) => p.classList.remove('active'));
+      btn.classList.add('active');
+      $(`subtab-${btn.dataset.subtab}`).classList.add('active');
+      updateSubTabPill(false);
+    });
+  });
+
+  window.addEventListener('resize', () => {
+    updateMainTabPill(true);
+    updateSubTabPill(true);
+  });
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => {
+      updateMainTabPill(true);
+      updateSubTabPill(true);
+    });
+  }
+}
+
+/* =========================================================
+   #5 Skeleton Handoff (Shimmer sweep reveals real content)
+   ========================================================= */
+function resetSkeleton(wrapId) {
+  const wrap = $(wrapId);
+  if (!wrap) return;
+  clearTimeout(wrap._skelTimer);
+  wrap.classList.remove('is-revealing', 'is-ready');
+  wrap.classList.add('is-loading');
+}
+
+function revealSkeleton(wrapId) {
+  const wrap = $(wrapId);
+  if (!wrap || wrap.classList.contains('is-ready') || wrap.classList.contains('is-revealing')) return;
+  requestAnimationFrame(() => {
+    wrap.classList.remove('is-loading');
+    wrap.classList.add('is-revealing');
+    clearTimeout(wrap._skelTimer);
+    wrap._skelTimer = setTimeout(() => {
+      wrap.classList.remove('is-revealing');
+      wrap.classList.add('is-ready');
+    }, 680);
+  });
+}
+
+/* =========================================================
+   #6 Button to Progress
+   ========================================================= */
+function ensureProgressMarkup(el) {
+  if (!el || el._hasProgMarkup) return;
+  el.classList.add('btn-prog-host');
+  const overlay = document.createElement('span');
+  overlay.className = 'btn-prog-overlay';
+  overlay.innerHTML = '<span class="btn-prog-track"><span class="btn-prog-fill"></span></span>';
+  const status = document.createElement('span');
+  status.className = 'btn-prog-status';
+  el.appendChild(overlay);
+  el.appendChild(status);
+  el._hasProgMarkup = true;
+}
+
+async function runButtonProgress(el, taskFn, { indeterminate = false } = {}) {
+  if (!el) return taskFn(() => {});
+  ensureProgressMarkup(el);
+  clearTimeout(el._progTimer);
+  el.classList.remove('is-prog-ok', 'is-prog-err', 'is-indeterminate');
+  el.style.setProperty('--prog', '0.06');
+  el.classList.add('is-progress');
+  if (indeterminate) el.classList.add('is-indeterminate');
+
+  const statusEl = el.querySelector('.btn-prog-status');
+  const setProgress = (val) => {
+    el.classList.remove('is-indeterminate');
+    el.style.setProperty('--prog', String(Math.max(0.05, Math.min(1, val))));
+  };
+
+  try {
+    const res = await taskFn(setProgress);
+    const failed = res && typeof res === 'object' && res.ok === false;
+    setProgress(1);
+    await new Promise((r) => setTimeout(r, 140));
+    el.classList.remove('is-progress', 'is-indeterminate');
+    el.classList.add(failed ? 'is-prog-err' : 'is-prog-ok');
+    if (statusEl) statusEl.textContent = failed ? '✕ Falhou' : '✓ Pronto';
+    el._progTimer = setTimeout(() => {
+      el.classList.remove('is-prog-ok', 'is-prog-err');
+      el.style.setProperty('--prog', '0');
+    }, 900);
+    return res;
+  } catch (err) {
+    el.classList.remove('is-progress', 'is-indeterminate');
+    el.classList.add('is-prog-err');
+    if (statusEl) statusEl.textContent = '✕ Erro';
+    el._progTimer = setTimeout(() => {
+      el.classList.remove('is-prog-err');
+      el.style.setProperty('--prog', '0');
+    }, 1100);
+    throw err;
+  }
+}
+
+/* =========================================================
+   #7 Origin-Aware Menus
+   ========================================================= */
+function closeAllOriginMenus(exceptId = null) {
+  document.querySelectorAll('.origin-menu.open').forEach((menu) => {
+    if (exceptId && menu.id === exceptId) return;
+    menu.classList.remove('open');
+    const wrap = menu.closest('.origin-menu-wrap');
+    const trigger = wrap ? wrap.querySelector('[aria-expanded]') : null;
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+  });
+  document.querySelectorAll('.neu-select.open').forEach((wrap) => {
+    if (exceptId && wrap.dataset.selectId === exceptId) return;
+    wrap.classList.remove('open');
+    const trigger = wrap.querySelector('.neu-select-trigger');
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+  });
+}
+
+function bindOriginMenu(triggerId, menuId) {
+  const trigger = $(triggerId);
+  const menu = $(menuId);
+  if (!trigger || !menu) return;
+
+  trigger.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isOpen = menu.classList.contains('open');
+    closeAllOriginMenus(menuId);
+    if (isOpen) {
+      menu.classList.remove('open');
+      trigger.setAttribute('aria-expanded', 'false');
+      return;
+    }
+
+    // Compute transform-origin directly from the trigger button center
+    menu.classList.add('open');
+    const tr = trigger.getBoundingClientRect();
+    const mr = menu.getBoundingClientRect();
+    const ox = Math.max(0, Math.min(mr.width, (tr.left + tr.width / 2) - mr.left));
+    menu.style.transformOrigin = `${ox.toFixed(1)}px 0px`;
+    // Replay open transition cleanly from computed origin
+    menu.classList.remove('open');
+    void menu.offsetWidth;
+    menu.classList.add('open');
+    trigger.setAttribute('aria-expanded', 'true');
+  });
+
+  menu.addEventListener('click', (e) => {
+    const item = e.target.closest('.origin-item');
+    if (item) closeAllOriginMenus();
+  });
+}
+
+function initOriginMenus() {
+  bindOriginMenu('btn-overlay-menu', 'overlay-menu');
+  bindOriginMenu('btn-preset-menu', 'preset-menu');
+
+  document.querySelectorAll('#preset-menu [data-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const preset = btn.dataset.preset;
+      sendAction({ action: 'set_preset', preset }, `Modalidade: ${preset.toUpperCase()}`);
+    });
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.origin-menu-wrap') && !e.target.closest('.neu-select')) {
+      closeAllOriginMenus();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeAllOriginMenus();
+  });
+}
+
+/* =========================================================
+   Dark Neumorphism Custom Origin-Aware Selects
+   ========================================================= */
+function buildSwatchHtml(swatch) {
+  if (!swatch) return '';
+  const parts = swatch.split('|');
+  const c1 = parts[0] || '#1e232e';
+  const c2 = parts[1] || c1;
+  return `<span class="opt-swatch" style="background:linear-gradient(135deg, ${c1} 50%, ${c2} 50%)" aria-hidden="true"></span>`;
+}
+
+function syncOneCustomSelect(sel) {
+  const wrap = sel._neuWrap;
+  if (!wrap) return;
+  const valEl = wrap.querySelector('.neu-select-val');
+  const selectedOpt = sel.options[sel.selectedIndex] || sel.options[0];
+  if (valEl && selectedOpt) {
+    const sw = selectedOpt.dataset.swatch || '';
+    valEl.innerHTML = `${buildSwatchHtml(sw)}<span>${escapeHtml(selectedOpt.textContent)}</span>`;
+  }
+  wrap.querySelectorAll('.neu-select-opt').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.value === sel.value);
+  });
+}
+
+function syncCustomSelects() {
+  document.querySelectorAll('select[data-enhanced="1"]').forEach(syncOneCustomSelect);
+}
+
+function enhanceSelects() {
+  const WIDTH_CLASSES = ['w-68', 'w-80', 'w-90', 'w-110', 'w-140', 'w-auto'];
+  document.querySelectorAll('select').forEach((sel, idx) => {
+    if (sel.dataset.enhanced === '1') {
+      syncOneCustomSelect(sel);
+      return;
+    }
+    sel.dataset.enhanced = '1';
+
+    const wrap = document.createElement('div');
+    wrap.className = 'neu-select';
+    wrap.dataset.selectId = sel.id || `neu-sel-${idx}`;
+    WIDTH_CLASSES.forEach((cls) => {
+      if (sel.classList.contains(cls)) {
+        wrap.classList.add(cls);
+        sel.classList.remove(cls);
+      }
+    });
+
+    sel.parentNode.insertBefore(wrap, sel);
+    sel.classList.add('sr-native-select');
+    sel.tabIndex = -1;
+    wrap.appendChild(sel);
+    sel._neuWrap = wrap;
+
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'neu-select-trigger';
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.innerHTML = `
+      <span class="neu-select-val"></span>
+      <svg class="neu-select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    `;
+
+    const menu = document.createElement('div');
+    menu.className = 'neu-select-menu';
+    menu.setAttribute('role', 'listbox');
+
+    const opts = Array.from(sel.options);
+    opts.forEach((opt) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'neu-select-opt';
+      btn.setAttribute('role', 'option');
+      btn.dataset.value = opt.value;
+      const sw = opt.dataset.swatch || '';
+      btn.innerHTML = `
+        <span class="neu-select-opt-main">${buildSwatchHtml(sw)}<span>${escapeHtml(opt.textContent)}</span></span>
+        <svg class="neu-select-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+      `;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (sel.value !== opt.value) {
+          sel.value = opt.value;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        syncOneCustomSelect(sel);
+        wrap.classList.remove('open');
+        trigger.setAttribute('aria-expanded', 'false');
+        trigger.focus();
+      });
+      menu.appendChild(btn);
+    });
+
+    wrap.appendChild(trigger);
+    wrap.appendChild(menu);
+
+    let focusedIdx = Math.max(0, sel.selectedIndex);
+    const setFocused = (nextIdx) => {
+      const buttons = Array.from(menu.querySelectorAll('.neu-select-opt'));
+      if (!buttons.length) return;
+      focusedIdx = (nextIdx + buttons.length) % buttons.length;
+      buttons.forEach((b, i) => b.classList.toggle('focused', i === focusedIdx));
+      buttons[focusedIdx].scrollIntoView({ block: 'nearest' });
+    };
+
+    const openMenu = () => {
+      closeAllOriginMenus(wrap.dataset.selectId);
+      const rect = trigger.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const estHeight = Math.min(268, opts.length * 36 + 16);
+      const openUp = spaceBelow < estHeight && rect.top > estHeight * 0.65;
+      menu.classList.toggle('open-up', openUp);
+
+      menu.style.transformOrigin = openUp ? 'bottom center' : 'top center';
+      wrap.classList.remove('open');
+      void menu.offsetWidth;
+      wrap.classList.add('open');
+      trigger.setAttribute('aria-expanded', 'true');
+      focusedIdx = Math.max(0, sel.selectedIndex);
+      setFocused(focusedIdx);
+    };
+
+    const closeMenu = () => {
+      wrap.classList.remove('open');
+      trigger.setAttribute('aria-expanded', 'false');
+    };
+
+    trigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (wrap.classList.contains('open')) closeMenu();
+      else openMenu();
+    });
+
+    trigger.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (!wrap.classList.contains('open')) openMenu();
+        else setFocused(focusedIdx + 1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!wrap.classList.contains('open')) openMenu();
+        else setFocused(focusedIdx - 1);
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        if (!wrap.classList.contains('open')) {
+          openMenu();
+        } else {
+          const btn = menu.querySelectorAll('.neu-select-opt')[focusedIdx];
+          if (btn) btn.click();
+        }
+      } else if (e.key === 'Escape') {
+        closeMenu();
+      }
+    });
+
+    sel.addEventListener('change', () => syncOneCustomSelect(sel));
+    syncOneCustomSelect(sel);
+  });
+}
+
+/* =========================================================
+   #8 Search Expand
+   ========================================================= */
+function initSearchExpand() {
+  document.querySelectorAll('.search-expand').forEach((wrap) => {
+    const key = wrap.dataset.search;
+    const trigger = wrap.querySelector('.search-trigger');
+    const input = wrap.querySelector('input');
+    if (!trigger || !input) return;
+
+    trigger.addEventListener('click', () => {
+      if (wrap.classList.contains('open') && !input.value.trim()) {
+        wrap.classList.remove('open');
+        input.blur();
+      } else {
+        wrap.classList.add('open');
+        setTimeout(() => input.focus(), 60);
+      }
+    });
+
+    input.addEventListener('input', () => {
+      searchFilters[key] = input.value.trim().toLowerCase();
+      if (key === 'events') renderEventsList();
+      if (key === 'teams') renderSavedTeams();
+      if (key === 'sponsors') renderSponsorsList();
+    });
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        input.value = '';
+        searchFilters[key] = '';
+        if (key === 'events') renderEventsList();
+        if (key === 'teams') renderSavedTeams();
+        if (key === 'sponsors') renderSponsorsList();
+        wrap.classList.remove('open');
+        input.blur();
+      }
+    });
+
+    input.addEventListener('blur', () => {
+      if (!input.value.trim()) wrap.classList.remove('open');
+    });
+  });
+}
+
+/* =========================================================
+   #9 Velocity Tilt Sliders
+   ========================================================= */
+function initVelocitySlider(wrapId, inputId, bubbleId, formatLabel, { onCommit, onDragState } = {}) {
+  const wrap = $(wrapId);
+  const input = $(inputId);
+  const bubble = $(bubbleId);
+  if (!wrap || !input || !bubble) return () => {};
+
+  const min = parseFloat(input.min || '0');
+  const max = parseFloat(input.max || '100');
+  let lastX = null;
+  let lastT = 0;
+  let targetTilt = 0;
+  let currentTilt = 0;
+  let rafId = null;
+
+  const syncVisual = () => {
+    const val = parseFloat(input.value);
+    const pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
+    wrap.style.setProperty('--pct', `${pct.toFixed(2)}%`);
+    bubble.textContent = formatLabel(val);
+  };
+
+  const animateTilt = () => {
+    currentTilt += (targetTilt - currentTilt) * 0.22;
+    targetTilt *= 0.86;
+    if (Math.abs(currentTilt) < 0.08 && Math.abs(targetTilt) < 0.08) {
+      currentTilt = 0;
+      targetTilt = 0;
+      wrap.style.setProperty('--tilt', '0deg');
+      rafId = null;
+      return;
+    }
+    wrap.style.setProperty('--tilt', `${currentTilt.toFixed(2)}deg`);
+    rafId = requestAnimationFrame(animateTilt);
+  };
+
+  const kickTilt = (clientX) => {
+    const now = performance.now();
+    if (lastX !== null && now > lastT) {
+      const vx = (clientX - lastX) / Math.max(8, now - lastT); // px / ms
+      targetTilt = Math.max(-22, Math.min(22, -vx * 18));
+      if (!rafId) rafId = requestAnimationFrame(animateTilt);
+    }
+    lastX = clientX;
+    lastT = now;
+  };
+
+  input.addEventListener('pointerdown', (e) => {
+    wrap.classList.add('is-dragging');
+    lastX = e.clientX;
+    lastT = performance.now();
+    if (onDragState) onDragState(true);
+  });
+
+  input.addEventListener('pointermove', (e) => {
+    if (!wrap.classList.contains('is-dragging')) return;
+    kickTilt(e.clientX);
+  });
+
+  const endDrag = () => {
+    if (!wrap.classList.contains('is-dragging')) return;
+    wrap.classList.remove('is-dragging');
+    lastX = null;
+    targetTilt = 0;
+    if (!rafId) rafId = requestAnimationFrame(animateTilt);
+    if (onDragState) onDragState(false);
+  };
+
+  input.addEventListener('pointerup', endDrag);
+  input.addEventListener('pointercancel', endDrag);
+  window.addEventListener('pointerup', endDrag);
+
+  input.addEventListener('input', syncVisual);
+  if (onCommit) {
+    input.addEventListener('change', () => onCommit(parseFloat(input.value)));
+  }
+
+  syncVisual();
+  return syncVisual;
+}
+
+let syncScaleSlider = () => {};
+let syncPossSlider = () => {};
+
+/* =========================================================
+   Smart Quick-Dock Visibility (only on scroll or other tabs)
+   ========================================================= */
+function updateQuickDockVisibility() {
+  const dock = $('quick-dock');
+  if (!dock) return;
+  const activeTab = document.querySelector('.tab.active')?.dataset?.tab || 'live';
+  const shouldShow = activeTab !== 'live' || window.scrollY > 240;
+  dock.classList.toggle('dock-hidden', !shouldShow);
+  document.body.classList.toggle('dock-visible', shouldShow);
+}
+window.addEventListener('scroll', updateQuickDockVisibility, { passive: true });
 function resizePgmIframe() {
   const vp = document.querySelector('.pgm-viewport');
   const iframe = $('pgm-iframe');
@@ -99,10 +865,19 @@ function closePgmDrawer() {
   if (iframe) iframe.src = 'about:blank';
 }
 
+$('pgm-iframe').addEventListener('load', () => {
+  const iframe = $('pgm-iframe');
+  if (iframe.src && iframe.src.includes('/overlay')) {
+    resizePgmIframe();
+    setTimeout(() => revealSkeleton('pgm-skel-wrap'), 180);
+  }
+});
+
 $('btn-pgm-toggle').onclick = () => {
   const drawer = $('pgm-drawer');
   const opening = drawer.classList.contains('hidden');
   if (opening) {
+    resetSkeleton('pgm-skel-wrap');
     drawer.classList.remove('hidden');
     $('pgm-iframe').src = '/overlay';
     setTimeout(resizePgmIframe, 20);
@@ -113,7 +888,9 @@ $('btn-pgm-toggle').onclick = () => {
 $('btn-pgm-close').onclick = closePgmDrawer;
 window.addEventListener('resize', resizePgmIframe);
 
-// Lightweight clock loop (only mutates DOM when mm:ss changes)
+/* =========================================================
+   Clock Loop (only mutates DOM when mm:ss changes)
+   ========================================================= */
 let lastClockTxt = '';
 function formatClock(clock) {
   const now = Date.now() + serverOffsetMs;
@@ -135,7 +912,9 @@ function updateClockDisplay() {
 }
 setInterval(updateClockDisplay, 250);
 
-// Smart player list filtering + clickable 1-click chips + auto-fill shirt number
+/* =========================================================
+   Smart Player Lists & Chips
+   ========================================================= */
 function updateFilteredPlayerLists() {
   if (!state) return;
   const fill = (teamSelectId, datalistId, chipsId, nameInputId, numInputId) => {
@@ -184,7 +963,9 @@ bindPlayerAutoNumber('ev-card-team', 'ev-card-player', 'ev-card-num');
 bindPlayerAutoNumber('ev-sub-team', 'ev-sub-in', 'ev-sub-in-num');
 bindPlayerAutoNumber('ev-sub-team', 'ev-sub-out', 'ev-sub-out-num');
 
-// On-Air quick-dismiss pills in topbar
+/* =========================================================
+   On-Air Pills
+   ========================================================= */
 function renderOnAirPills() {
   const pills = [];
   const ov = state.overlay;
@@ -232,20 +1013,116 @@ function renderOnAirPills() {
   });
 }
 
-// Render all control views from state
+/* =========================================================
+   Filtered List Renderers
+   ========================================================= */
+function renderEventsList() {
+  if (!state) return;
+  const q = searchFilters.events;
+  const list = (state.events || []).slice().reverse().filter((e) => {
+    if (!q) return true;
+    const tName = e.team === 'home' ? state.home.short_name : state.away.short_name;
+    const hay = `${e.minute} ${tName} ${eventLabel(e.kind)} ${e.player_name || ''} ${e.player_out_name || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  $('events-list').innerHTML = list.map((e) => {
+    const tName = e.team === 'home' ? state.home.short_name : state.away.short_name;
+    const desc = e.kind === 'substitution'
+      ? `Substituição: Entra ${escapeHtml(e.player_name)} / Sai ${escapeHtml(e.player_out_name || '-')}`
+      : `${eventLabel(e.kind)}: ${escapeHtml(e.player_name)}`;
+    return `
+      <div class="list-item">
+        <span><strong>${e.minute}'</strong> [${escapeHtml(tName)}] ${desc}</span>
+        <button type="button" class="btn btn-xs btn-danger btn-hold" data-hold-ms="650" data-hold-action="delete_event" data-hold-id="${e.id}" title="Segure para remover evento">×</button>
+      </div>
+    `;
+  }).join('') || `<div class="muted">${q ? 'Nenhum evento encontrado para este filtro.' : 'Nenhum evento registrado ainda.'}</div>`;
+}
+
+function renderSponsorsList() {
+  if (!state) return;
+  const q = searchFilters.sponsors;
+  const list = (state.sponsors.sponsors || []).filter((sp) => {
+    if (!q) return true;
+    return `${sp.name} ${sp.tier} ${sp.tagline || ''}`.toLowerCase().includes(q);
+  });
+
+  $('sponsors-list').innerHTML = list.map((sp) => {
+    const secs = Math.floor((sp.total_display_ms || 0) / 1000);
+    const timeStr = `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, '0')}s`;
+    const isBanner = state.sponsors.active_banner_sponsor_id === sp.id;
+    return `
+      <div class="list-item">
+        <div class="row">
+          ${sp.logo_url ? `<img src="${sp.logo_url}" />` : ''}
+          <div>
+            <strong>${escapeHtml(sp.name)}</strong> <span class="badge">${sp.tier.toUpperCase()}</span>
+            <div class="muted">${sp.duration_sec}s • ${sp.impressions} exibições (${timeStr}) ${sp.event_bindings.length ? '• Eventos: ' + sp.event_bindings.join(', ') : ''}</div>
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn btn-xs ${isBanner ? 'btn-warn' : 'btn-accent'}" onclick="sendAction({action:'trigger_sponsor_banner',sponsor_id:${isBanner ? 'null' : `'${sp.id}'`}}, '${isBanner ? 'Banner ocultado' : 'Banner no ar!'}')">${isBanner ? 'Ocultar Banner' : 'Exibir Banner'}</button>
+          <button class="btn btn-xs" onclick="toggleSponsorActive('${sp.id}')">${sp.active ? 'Ativo' : 'Pausado'}</button>
+          <button type="button" class="btn btn-xs btn-danger btn-hold" data-hold-ms="650" data-hold-action="delete_sponsor" data-hold-id="${sp.id}" title="Segure para remover patrocinador">×</button>
+        </div>
+      </div>
+    `;
+  }).join('') || `<div class="muted">${q ? 'Nenhum patrocinador encontrado.' : 'Nenhum patrocinador cadastrado. Adicione uma logo acima!'}</div>`;
+}
+
+function renderSavedTeams() {
+  const q = searchFilters.teams;
+  const list = savedTeams.filter((t) => {
+    if (!q) return true;
+    return `${t.name} ${t.short_name}`.toLowerCase().includes(q);
+  });
+
+  $('saved-teams-list').innerHTML = list.map((t) => `
+    <div class="list-item">
+      <div class="row">
+        ${t.logo_url ? `<img src="${t.logo_url}" />` : ''}
+        <strong>${escapeHtml(t.name)} (${escapeHtml(t.short_name)})</strong>
+      </div>
+      <div class="row">
+        <button class="btn btn-xs btn-accent" onclick="loadTeamToSide('${t.id}','home')">→ Casa</button>
+        <button class="btn btn-xs btn-accent" onclick="loadTeamToSide('${t.id}','away')">→ Visitante</button>
+        <button type="button" class="btn btn-xs btn-danger btn-hold" data-hold-ms="650" data-hold-action="delete_team" data-hold-id="${t.id}" title="Segure para remover time">×</button>
+      </div>
+    </div>
+  `).join('') || `<div class="muted">${q ? 'Nenhum time encontrado para este filtro.' : 'Nenhum time salvo ainda.'}</div>`;
+}
+
+/* =========================================================
+   Main State Render
+   ========================================================= */
 function renderAll(canUndo, canRedo) {
   if (!state) return;
 
   $('preset-badge').textContent = state.preset.toUpperCase();
-  $('preset-select').value = state.preset;
+  const presetLabel = $('preset-menu-label');
+  if (presetLabel) presetLabel.textContent = PRESET_LABELS[state.preset] || state.preset.toUpperCase();
+  document.querySelectorAll('#preset-menu [data-preset]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.preset === state.preset);
+  });
+
   $('btn-undo').disabled = !canUndo;
   $('btn-redo').disabled = !canRedo;
 
   renderOnAirPills();
 
-  // Scoreboard + team colors & logos
-  $('home-team-box').style.borderTopColor = state.home.primary_color;
-  $('away-team-box').style.borderTopColor = state.away.primary_color;
+  // Scoreboard + team accent pills & logos
+  const homeBar = $('home-accent-bar');
+  const awayBar = $('away-accent-bar');
+  if (homeBar) {
+    homeBar.style.background = state.home.primary_color;
+    homeBar.style.boxShadow = `0 0 12px ${state.home.primary_color}66`;
+  }
+  if (awayBar) {
+    awayBar.style.background = state.away.primary_color;
+    awayBar.style.boxShadow = `0 0 12px ${state.away.primary_color}66`;
+  }
+
   $('ctrl-home-name').textContent = `${state.home.name} (${state.home.short_name})`;
   $('ctrl-away-name').textContent = `${state.away.name} (${state.away.short_name})`;
 
@@ -269,22 +1146,22 @@ function renderAll(canUndo, canRedo) {
   $('ctrl-home-red').textContent = state.home.red_cards;
   $('ctrl-away-red').textContent = state.away.red_cards;
 
-  // Clock running visual feedback
+  // Clock running visual feedback (preserve .mag-content inside #btn-clock-toggle!)
   const isRunning = !!state.clock.running;
   const toggleBtn = $('btn-clock-toggle');
   const nextRunningAttr = isRunning ? '1' : '0';
   if (toggleBtn.dataset.running !== nextRunningAttr) {
     toggleBtn.dataset.running = nextRunningAttr;
     toggleBtn.innerHTML = isRunning
-      ? '<i data-lucide="pause"></i> Pausar <kbd>Espaço</kbd>'
-      : '<i data-lucide="play"></i> Iniciar <kbd>Espaço</kbd>';
+      ? '<span class="mag-content"><i data-lucide="pause"></i> Pausar <kbd>Espaço</kbd></span>'
+      : '<span class="mag-content"><i data-lucide="play"></i> Iniciar <kbd>Espaço</kbd></span>';
     const dockBtn = $('dock-clock-toggle');
     if (dockBtn) {
       dockBtn.innerHTML = isRunning
         ? '<i data-lucide="pause"></i> Pausar <kbd>Espaço</kbd>'
         : '<i data-lucide="play"></i> Iniciar <kbd>Espaço</kbd>';
-      dockBtn.classList.toggle('btn-warn', isRunning);
-      dockBtn.classList.toggle('btn-accent', !isRunning);
+      dockBtn.classList.toggle('btn-tint-warn', isRunning);
+      dockBtn.classList.toggle('btn-tint-accent', !isRunning);
     }
     if (window.lucide) lucide.createIcons({ attrs: { width: 15, height: 15 } });
   }
@@ -305,7 +1182,8 @@ function renderAll(canUndo, canRedo) {
   $('dock-away-score').textContent = state.away.score;
   const sbDockBtn = $('dock-scorebug-toggle');
   const sbOn = !!state.overlay.scorebug_visible;
-  sbDockBtn.classList.toggle('btn-accent', sbOn);
+  sbDockBtn.classList.toggle('btn-tint-accent', sbOn);
+  sbDockBtn.classList.toggle('btn-ghost', !sbOn);
   sbDockBtn.textContent = sbOn ? 'Placar: NO AR' : 'Placar: OCULTO';
 
   document.querySelectorAll('#periods-grid button').forEach((b) => {
@@ -326,19 +1204,8 @@ function renderAll(canUndo, canRedo) {
     renderPenRow('home', state.home.short_name, state.penalties.home || []) +
     renderPenRow('away', state.away.short_name, state.penalties.away || []);
 
-  // Events list
-  $('events-list').innerHTML = (state.events || []).slice().reverse().map((e) => {
-    const tName = e.team === 'home' ? state.home.short_name : state.away.short_name;
-    const desc = e.kind === 'substitution'
-      ? `Substituição: Entra ${escapeHtml(e.player_name)} / Sai ${escapeHtml(e.player_out_name || '-')}`
-      : `${eventLabel(e.kind)}: ${escapeHtml(e.player_name)}`;
-    return `
-      <div class="list-item">
-        <span><strong>${e.minute}'</strong> [${escapeHtml(tName)}] ${desc}</span>
-        <button class="btn btn-xs btn-danger" onclick="sendAction({action:'delete_event',event_id:'${e.id}'}, 'Evento removido')">×</button>
-      </div>
-    `;
-  }).join('') || '<div class="muted">Nenhum evento registrado ainda.</div>';
+  // Events list (filtered)
+  renderEventsList();
 
   // Graphics toggles
   $('ov-scorebug').checked = state.overlay.scorebug_visible;
@@ -353,8 +1220,15 @@ function renderAll(canUndo, canRedo) {
     $('ov-ticker-text').value = state.overlay.ticker_text || '';
   }
 
-  // Stats controls
+  // Stats + Possession Velocity Slider
   const st = state.stats;
+  if (!draggingPossession) {
+    $('stat-poss-slider').value = st.home_possession;
+    syncPossSlider();
+  }
+  $('poss-home-label').textContent = `${state.home.short_name} ${st.home_possession}%`;
+  $('poss-away-label').textContent = `${100 - st.home_possession}% ${state.away.short_name}`;
+
   const statDefs = [
     ['Posse Casa (%)', 'home_possession', `${st.home_possession}% / ${100 - st.home_possession}%`, 5],
     ['Finalizações Casa', 'home_shots', st.home_shots, 1],
@@ -402,6 +1276,7 @@ function renderAll(canUndo, canRedo) {
     $('cfg-pos').value = state.theme.position || 'top-left';
     $('cfg-scale').value = state.theme.scale || 1.0;
     $('cfg-scale-val').textContent = Number(state.theme.scale || 1).toFixed(2);
+    syncScaleSlider();
     $('cfg-margin').value = state.theme.safe_margin_px ?? 36;
     $('cfg-sound').checked = !!state.theme.sound_enabled;
     $('cfg-css').value = state.theme.custom_css || '';
@@ -416,6 +1291,8 @@ function renderAll(canUndo, canRedo) {
     $('obs-sc-half').value = state.obs.scene_halftime || '';
     $('obs-sc-full').value = state.obs.scene_fulltime || '';
   }
+
+  syncCustomSelects();
 }
 
 function renderTeamForm(side, t) {
@@ -434,7 +1311,7 @@ function renderTeamForm(side, t) {
     </div>
     <div class="row">
       <input type="number" id="tf-${side}-agg" value="${t.aggregate_score ?? ''}" placeholder="Placar ida (agregado opcional)" />
-      <label class="file-btn">
+      <label class="file-btn btn-prog-host" id="tf-${side}-logo-btn">
         <i data-lucide="upload"></i>
         <span>Enviar Escudo</span>
         <input type="file" id="tf-${side}-logo-file" accept="image/*" />
@@ -445,10 +1322,13 @@ function renderTeamForm(side, t) {
     <button class="btn btn-accent" onclick="applyTeamForm('${side}')">Aplicar Time ${side === 'home' ? 'Casa' : 'Visitante'}</button>
   `;
   $(`tf-${side}-logo-file`).addEventListener('change', async (ev) => {
-    if (!ev.target.files[0]) return;
-    const url = await uploadFile(ev.target.files[0]);
-    const updated = { ...state[side], logo_url: url };
-    await sendAction({ action: 'update_team', team: side, data: updated }, 'Escudo atualizado');
+    const file = ev.target.files[0];
+    if (!file) return;
+    await runButtonProgress($(`tf-${side}-logo-btn`), async (setProgress) => {
+      const url = await uploadFile(file, setProgress);
+      const updated = { ...state[side], logo_url: url };
+      await sendAction({ action: 'update_team', team: side, data: updated }, 'Escudo atualizado');
+    });
   });
   if (window.lucide) lucide.createIcons({ attrs: { width: 15, height: 15 } });
 }
@@ -483,55 +1363,24 @@ window.applyTeamForm = async (side) => {
   await sendAction({ action: 'update_team', team: side, data }, `Time ${side === 'home' ? 'Casa' : 'Visitante'} atualizado`);
 };
 
-function renderSponsorsList() {
-  const list = state.sponsors.sponsors || [];
-  $('sponsors-list').innerHTML = list.map((sp) => {
-    const secs = Math.floor((sp.total_display_ms || 0) / 1000);
-    const timeStr = `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, '0')}s`;
-    const isBanner = state.sponsors.active_banner_sponsor_id === sp.id;
-    return `
-      <div class="list-item">
-        <div class="row">
-          ${sp.logo_url ? `<img src="${sp.logo_url}" />` : ''}
-          <div>
-            <strong>${escapeHtml(sp.name)}</strong> <span class="badge">${sp.tier.toUpperCase()}</span>
-            <div class="muted">${sp.duration_sec}s • ${sp.impressions} exibições (${timeStr}) ${sp.event_bindings.length ? '• Eventos: ' + sp.event_bindings.join(', ') : ''}</div>
-          </div>
-        </div>
-        <div class="row">
-          <button class="btn btn-xs ${isBanner ? 'btn-warn' : 'btn-accent'}" onclick="sendAction({action:'trigger_sponsor_banner',sponsor_id:${isBanner ? 'null' : `'${sp.id}'`}}, '${isBanner ? 'Banner ocultado' : 'Banner no ar!'}')">${isBanner ? 'Ocultar Banner' : 'Exibir Banner'}</button>
-          <button class="btn btn-xs" onclick="toggleSponsorActive('${sp.id}')">${sp.active ? 'Ativo' : 'Pausado'}</button>
-          <button class="btn btn-xs btn-danger" onclick="sendAction({action:'delete_sponsor',id:'${sp.id}'}, 'Patrocinador removido')">×</button>
-        </div>
-      </div>
-    `;
-  }).join('') || '<div class="muted">Nenhum patrocinador cadastrado. Adicione uma logo acima!</div>';
-}
-
 window.toggleSponsorActive = (id) => {
   const sp = (state.sponsors.sponsors || []).find((x) => x.id === id);
   if (!sp) return;
   sendAction({ action: 'upsert_sponsor', sponsor: { ...sp, active: !sp.active } });
 };
 
-// Saved teams DB
+/* =========================================================
+   Saved Teams DB
+   ========================================================= */
 async function loadSavedTeams() {
-  const res = await fetch('/api/teams');
-  if (res.ok) {
-    savedTeams = await res.json();
-    $('saved-teams-list').innerHTML = savedTeams.map((t) => `
-      <div class="list-item">
-        <div class="row">
-          ${t.logo_url ? `<img src="${t.logo_url}" />` : ''}
-          <strong>${escapeHtml(t.name)} (${escapeHtml(t.short_name)})</strong>
-        </div>
-        <div class="row">
-          <button class="btn btn-xs btn-accent" onclick="loadTeamToSide('${t.id}','home')">→ Casa</button>
-          <button class="btn btn-xs btn-accent" onclick="loadTeamToSide('${t.id}','away')">→ Visitante</button>
-          <button class="btn btn-xs btn-danger" onclick="deleteSavedTeam('${t.id}')">×</button>
-        </div>
-      </div>
-    `).join('') || '<div class="muted">Nenhum time salvo ainda.</div>';
+  try {
+    const res = await fetch('/api/teams');
+    if (res.ok) {
+      savedTeams = await res.json();
+      renderSavedTeams();
+    }
+  } finally {
+    revealSkeleton('teams-skel-wrap');
   }
 }
 
@@ -586,11 +1435,12 @@ window.deleteSavedTeam = async (id) => {
   loadSavedTeams();
 };
 
-// Event bindings
+/* =========================================================
+   Event Bindings
+   ========================================================= */
 $('btn-undo').onclick = () => sendAction({ action: 'undo' }, 'Ação desfeita');
 $('btn-redo').onclick = () => sendAction({ action: 'redo' }, 'Ação refeita');
 $('btn-swap').onclick = () => sendAction({ action: 'swap_teams' }, 'Lados invertidos');
-$('preset-select').onchange = (e) => sendAction({ action: 'set_preset', preset: e.target.value }, `Modalidade: ${e.target.value.toUpperCase()}`);
 $('btn-clock-toggle').onclick = () => sendAction({ action: 'clock_toggle' });
 $('dock-clock-toggle').onclick = () => sendAction({ action: 'clock_toggle' });
 $('dock-scorebug-toggle').onclick = () => {
@@ -598,7 +1448,6 @@ $('dock-scorebug-toggle').onclick = () => {
   const next = !state.overlay.scorebug_visible;
   sendAction({ action: 'update_overlay', overlay: { ...state.overlay, scorebug_visible: next } }, next ? 'Placar exibido no OBS' : 'Placar ocultado no OBS');
 };
-$('btn-clock-reset').onclick = () => { if (confirm('Zerar o cronômetro?')) sendAction({ action: 'clock_reset' }, 'Cronômetro zerado'); };
 $('btn-clock-set').onclick = () => {
   const [m, s] = ($('clock-set-input').value || '0:0').split(':').map((n) => parseInt(n, 10) || 0);
   sendAction({ action: 'clock_set', ms: (m * 60 + s) * 1000 }, 'Tempo atualizado');
@@ -655,12 +1504,6 @@ $('btn-record-sub').onclick = () => {
   $('ev-sub-in-num').value = '';
   $('ev-sub-out').value = '';
   $('ev-sub-out-num').value = '';
-};
-
-$('btn-new-match').onclick = () => {
-  if (confirm('Iniciar uma nova partida? O placar, cronômetro e eventos atuais serão zerados.')) {
-    sendAction({ action: 'new_match', preset: state.preset }, 'Nova partida iniciada');
-  }
 };
 
 // Overlay toggles
@@ -751,13 +1594,15 @@ function pushSponsorsConfig() {
 });
 
 $('sp-logo-file').onchange = async (e) => {
-  if (!e.target.files[0]) return;
   const file = e.target.files[0];
-  const url = await uploadFile(file);
-  $('sp-logo-url').value = url;
-  $('sp-logo-label').textContent = file.name.length > 16 ? file.name.slice(0, 14) + '…' : file.name;
-  $('sp-logo-preview').src = url;
-  $('sp-logo-preview').classList.remove('hidden');
+  if (!file) return;
+  await runButtonProgress($('sp-logo-btn'), async (setProgress) => {
+    const url = await uploadFile(file, setProgress);
+    $('sp-logo-url').value = url;
+    $('sp-logo-label').textContent = file.name.length > 16 ? file.name.slice(0, 14) + '…' : file.name;
+    $('sp-logo-preview').src = url;
+    $('sp-logo-preview').classList.remove('hidden');
+  });
 };
 
 $('btn-sp-save').onclick = () => {
@@ -794,9 +1639,12 @@ $('btn-sp-save').onclick = () => {
 // Theme & Channel Logo
 $('cfg-scale').oninput = () => { $('cfg-scale-val').textContent = Number($('cfg-scale').value).toFixed(2); };
 $('channel-logo-file').onchange = async (e) => {
-  if (!e.target.files[0]) return;
-  const url = await uploadFile(e.target.files[0]);
-  sendAction({ action: 'update_overlay', overlay: { ...state.overlay, channel_logo_url: url } }, 'Logo do canal atualizada');
+  const file = e.target.files[0];
+  if (!file) return;
+  await runButtonProgress($('channel-logo-btn'), async (setProgress) => {
+    const url = await uploadFile(file, setProgress);
+    await sendAction({ action: 'update_overlay', overlay: { ...state.overlay, channel_logo_url: url } }, 'Logo do canal atualizada');
+  });
 };
 $('btn-save-theme').onclick = () => {
   sendAction({
@@ -831,7 +1679,7 @@ $('btn-pin-save').onclick = () => {
   showToast('PIN salvo');
 };
 
-// OBS
+// OBS (#6 Button to Progress)
 $('btn-obs-save').onclick = () => {
   sendAction({
     action: 'update_obs',
@@ -848,21 +1696,29 @@ $('btn-obs-save').onclick = () => {
     },
   }, 'Configuração do OBS salva');
 };
-$('btn-obs-test').onclick = async () => {
+$('btn-obs-test').onclick = () => {
   $('obs-status').textContent = 'Testando conexão com OBS...';
-  const res = await fetch('/api/obs/test', { method: 'POST', headers: authHeaders() });
-  const data = await res.json();
-  $('obs-status').textContent = data.ok ? 'Conectado ao OBS WebSocket!' : `Erro: ${data.error}`;
-  showToast(data.ok ? 'OBS conectado!' : data.error, !data.ok);
+  runButtonProgress($('btn-obs-test'), async () => {
+    const res = await fetch('/api/obs/test', { method: 'POST', headers: authHeaders() });
+    const data = await res.json();
+    $('obs-status').textContent = data.ok ? 'Conectado ao OBS WebSocket!' : `Erro: ${data.error}`;
+    showToast(data.ok ? 'OBS conectado!' : data.error, !data.ok);
+    return data;
+  }, { indeterminate: true });
 };
-$('btn-obs-replay').onclick = async () => {
-  const res = await fetch('/api/obs/replay', { method: 'POST', headers: authHeaders() });
-  const data = await res.json();
-  $('obs-status').textContent = data.ok ? 'Replay salvo no OBS!' : `Erro: ${data.error}`;
-  showToast(data.ok ? 'Replay salvo no OBS!' : data.error, !data.ok);
+$('btn-obs-replay').onclick = () => {
+  runButtonProgress($('btn-obs-replay'), async () => {
+    const res = await fetch('/api/obs/replay', { method: 'POST', headers: authHeaders() });
+    const data = await res.json();
+    $('obs-status').textContent = data.ok ? 'Replay salvo no OBS!' : `Erro: ${data.error}`;
+    showToast(data.ok ? 'Replay salvo no OBS!' : data.error, !data.ok);
+    return data;
+  }, { indeterminate: true });
 };
 
-// Keyboard shortcuts (capture phase on window so focused buttons/switches never block or double-fire)
+/* =========================================================
+   Keyboard Shortcuts
+   ========================================================= */
 function isTypingElement(el) {
   if (!el) return false;
   if (el.isContentEditable) return true;
@@ -911,20 +1767,24 @@ window.addEventListener('keydown', (e) => {
 }, true);
 
 async function loadServerInfo() {
-  const res = await fetch('/api/info');
-  if (!res.ok) return;
-  serverInfo = await res.json();
-  const qrUrl = `/api/qr?text=${encodeURIComponent(serverInfo.control_ip_url)}`;
-  $('network-info').innerHTML = `
-    <img src="${qrUrl}" alt="QR Controle Mobile" />
-    <div style="flex:1;line-height:1.7;font-size:13px">
-      <div><strong>OBS Overlay (mDNS):</strong> <code>${serverInfo.overlay_url}</code></div>
-      <div><strong>OBS Overlay (IP):</strong> <code>${serverInfo.overlay_ip_url}</code></div>
-      <div><strong>Celular/Tablet (mDNS):</strong> <code>${serverInfo.control_url}</code></div>
-      <div><strong>Celular/Tablet (IP):</strong> <code>${serverInfo.control_ip_url}</code></div>
-      <div class="muted">mDNS (${serverInfo.mdns_host}): ${serverInfo.mdns_active ? 'Ativo' : 'Fallback IP'} • Porta ${serverInfo.port}</div>
-    </div>
-  `;
+  try {
+    const res = await fetch('/api/info');
+    if (!res.ok) return;
+    serverInfo = await res.json();
+    const qrUrl = `/api/qr?text=${encodeURIComponent(serverInfo.control_ip_url)}`;
+    $('network-info').innerHTML = `
+      <img src="${qrUrl}" alt="QR Controle Mobile" />
+      <div style="flex:1;line-height:1.7;font-size:13px">
+        <div><strong>OBS Overlay (mDNS):</strong> <code>${serverInfo.overlay_url}</code></div>
+        <div><strong>OBS Overlay (IP):</strong> <code>${serverInfo.overlay_ip_url}</code></div>
+        <div><strong>Celular/Tablet (mDNS):</strong> <code>${serverInfo.control_url}</code></div>
+        <div><strong>Celular/Tablet (IP):</strong> <code>${serverInfo.control_ip_url}</code></div>
+        <div class="muted">mDNS (${serverInfo.mdns_host}): ${serverInfo.mdns_active ? 'Ativo' : 'Fallback IP'} • Porta ${serverInfo.port}</div>
+      </div>
+    `;
+  } finally {
+    revealSkeleton('net-skel-wrap');
+  }
 }
 
 function eventLabel(kind) {
@@ -958,11 +1818,46 @@ function connectWs() {
       lastClockTxt = '';
       updateClockDisplay();
       renderAll(msg.can_undo, msg.can_redo);
+      if (!hasRevealedLive) {
+        hasRevealedLive = true;
+        revealSkeleton('live-skel-wrap');
+        setTimeout(() => updateSubTabPill(true), 40);
+      }
     }
   };
 }
 
+/* =========================================================
+   Bootstrap
+   ========================================================= */
 if (window.lucide) lucide.createIcons();
+initTauriWindow();
+initToggleSquash();
+initHoldToConfirm();
+initMagneticButtons();
+initTabGlide();
+initOriginMenus();
+enhanceSelects();
+initSearchExpand();
+syncScaleSlider = initVelocitySlider('cfg-scale-slider', 'cfg-scale', 'cfg-scale-bubble', (v) => `${v.toFixed(2)}x`);
+syncPossSlider = initVelocitySlider(
+  'poss-vel-slider',
+  'stat-poss-slider',
+  'stat-poss-bubble',
+  (v) => `${Math.round(v)}% / ${100 - Math.round(v)}%`,
+  {
+    onDragState: (dragging) => { draggingPossession = dragging; },
+    onCommit: (v) => {
+      if (!state) return;
+      const target = Math.round(v);
+      const delta = target - state.stats.home_possession;
+      if (delta !== 0) {
+        sendAction({ action: 'adjust_stat', field: 'home_possession', delta });
+      }
+    },
+  }
+);
 loadServerInfo();
 loadSavedTeams();
+updateQuickDockVisibility();
 connectWs();

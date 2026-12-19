@@ -139,6 +139,11 @@ pub fn run() {
                 .title("FutPlacar — Painel de Transmissão")
                 .inner_size(1280.0, 840.0)
                 .min_inner_size(900.0, 620.0)
+                .decorations(false)
+                .maximizable(false)
+                .resizable(true)
+                .shadow(true)
+                .background_color(tauri::window::Color(30, 35, 46, 255))
                 .build()?;
             Ok(())
         })

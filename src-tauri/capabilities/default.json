@@ -3,7 +3,13 @@
   "identifier": "default",
   "description": "Default capability for FutPlacar main window",
   "windows": ["main"],
+  "remote": {
+    "urls": ["http://127.0.0.1/*", "http://127.0.0.1:*/*"]
+  },
   "permissions": [
-    "core:default"
+    "core:default",
+    "core:window:allow-minimize",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging"
   ]
 }
